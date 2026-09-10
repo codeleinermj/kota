@@ -30,6 +30,9 @@ dependencies = []
 dev = [
     "ruff>=0.6,<1.0",
     "pytest>=8.0,<9.0",
+    # Pillow: solo para poder importar `motor.subtitulos` del boceto en videofacil
+    # (tests/caracterizacion_boceto). No es dependencia de kota.
+    "pillow>=11.0",
 ]
 
 [project.urls]
