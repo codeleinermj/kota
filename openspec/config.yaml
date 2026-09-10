@@ -1,0 +1,73 @@
+# openspec/config.yaml
+schema: spec-driven
+
+context: |
+  Kota: editor automático de video doodle (guion + imágenes -> MP4). Greenfield en estructura,
+  no en lógica (se porta el boceto de ~/videofacil módulo por módulo con tests).
+  Stack planeado (PLAN.md sección 3): Python 3.13 (requires-python>=3.12), Flask + Pydantic + SSE,
+  FFmpeg vía imageio-ffmpeg, ASS/libass para subtítulos, sin base de datos (carpeta + JSON),
+  presets declarativos para estilos, pytest + ruff, GitHub Actions CI (3.12/3.13/3.14 x Win/Ubuntu).
+  Sin código aún: el primer change es `bootstrap-repo-kota` (git init, pyproject.toml, esqueleto
+  src/kota/{core,estilos,providers,api,web}, ruff, pytest, licencia MIT).
+
+strict_tdd: false
+
+testing:
+  strict_tdd_mode: disabled
+  detected: 2026-09-10
+  reason: "Greenfield — no hay test runner instalado todavía. El plan exige pytest + ruff desde el change bootstrap-repo-kota (Fase 0). Re-detectar en el próximo sdd-init una vez exista pyproject.toml."
+  test_runner:
+    available: false
+    command: null
+    framework: "pytest (planeado, no instalado)"
+  test_layers:
+    unit:
+      available: false
+      tool: null
+    integration:
+      available: false
+      tool: null
+    e2e:
+      available: false
+      tool: null
+  coverage:
+    available: false
+    command: null
+  quality_tools:
+    linter:
+      available: false
+      command: "ruff (planeado, no instalado)"
+    type_checker:
+      available: false
+      command: null
+    formatter:
+      available: false
+      command: "ruff format (planeado, no instalado)"
+
+rules:
+  proposal:
+    - Include rollback plan for risky changes
+    - Identify affected modules/packages
+  specs:
+    - Use Given/When/Then format for scenarios
+    - Use RFC 2119 keywords (MUST, SHALL, SHOULD, MAY)
+  design:
+    - Include sequence diagrams for complex flows
+    - Document architecture decisions with rationale
+  tasks:
+    - Group tasks by phase (infrastructure, implementation, testing)
+    - Use hierarchical numbering (1.1, 1.2, etc.)
+    - Keep tasks small enough to complete in one session
+  apply:
+    - Follow existing code patterns and conventions
+    - Load relevant coding skills for the project stack
+    tdd: false
+    test_command: ""
+  verify:
+    - Run tests if test infrastructure exists
+    - Compare implementation against every spec scenario
+    test_command: ""
+    build_command: ""
+    coverage_threshold: 0
+  archive:
+    - Warn before merging destructive deltas (large removals)

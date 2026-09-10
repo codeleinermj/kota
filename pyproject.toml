@@ -1,0 +1,76 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kota"
+version = "0.1.0"
+description = "Editor automático de video doodle: guion + imágenes -> MP4."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Leiner" }]
+keywords = ["video", "doodle", "whiteboard", "ffmpeg", "tts"]
+classifiers = [
+    "Development Status :: 1 - Planning",
+    "Intended Audience :: End Users/Desktop",
+    "Natural Language :: Spanish",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Video",
+]
+
+# Sin dependencias de runtime en este change (bootstrap-repo-kota).
+# Flask / Pydantic / imageio-ffmpeg llegan en changes posteriores.
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.6,<1.0",
+    "pytest>=8.0,<9.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/codeleinermj/kota"
+
+# --- src-layout -------------------------------------------------------------
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kota"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/kota", "tests", "README.md", "LICENSE", "pyproject.toml"]
+
+# --- Lint / formato ---------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+extend-exclude = [".venv", "build", "dist"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle
+    "F",   # pyflakes
+    "I",   # isort
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "SIM", # flake8-simplify
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["kota"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+# --- Tests ------------------------------------------------------------------
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config"
