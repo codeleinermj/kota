@@ -371,6 +371,30 @@ visualmente casi sin pérdida para contenido con poco detalle de alta
 frecuencia (doodle, imágenes planas) y dista del extremo "sin pérdida"
 (``crf=0``, archivos enormes) que nadie pidió."""
 
+TIMEOUT_POR_TOMA = 60.0
+"""Timeout de :func:`~kota.core.ffmpeg.ejecutar_ffmpeg` para el render de
+*una sola toma* (:func:`renderizar_toma`) — más corto que
+:data:`~kota.core.ffmpeg.TIMEOUT_POR_DEFECTO` (600s) a propósito.
+
+La cancelación (``cancelacion-real``) se chequea **entre tomas**: si una
+toma se cuelga, ese es el tiempo máximo que un usuario espera después de
+apretar "Cancelar" antes de que el timeout la mate y el chequeo de
+cancelación de la siguiente iteración corte el resto. 600s (10 min) era
+un techo real y preocupante para alguien sin conocimientos técnicos que
+cancela y reintenta varias veces. Una toma es un clip de segundos (una
+escena entera, no el video completo) codificado con ``libx264 -preset
+faster`` — 60s es generoso incluso a resolución completa en una máquina
+modesta; si algo tarda más que eso, algo ya está mal (imagen corrupta,
+filtro colgado) y cortar ahí es lo correcto, no una toma lenta pero sana
+que se corte de casualidad.
+
+Los demás usos de :func:`~kota.core.ffmpeg.ejecutar_ffmpeg` en este módulo
+(:func:`unir_tomas`, :func:`mezclar_audio`) siguen con el timeout por
+defecto: no están en el camino de cancelación entre tomas (corren una sola
+vez, al final) y :func:`mezclar_audio` procesa la narración completa del
+video (podría ser un archivo largo en un video de 15-20 min), así que
+necesitan más margen."""
+
 LUFS_OBJETIVO = "-16.0"
 """Loudness objetivo de :data:`PLAN.md` (sección "Veredictos de stack"):
 -16 LUFS es el nivel percibido como "normal" en YouTube; sin normalizar, los
@@ -685,7 +709,7 @@ def renderizar_toma(
     if hilos_de_encoder is not None:
         argumentos += ["-threads", str(hilos_de_encoder)]
     argumentos.append(str(destino))
-    ejecutar_ffmpeg(argumentos)
+    ejecutar_ffmpeg(argumentos, timeout=TIMEOUT_POR_TOMA)
 
 
 def unir_tomas(rutas_de_tomas: list[Path], destino: Path) -> None:

@@ -422,6 +422,28 @@ def test_renderizar_toma_pasa_threads_a_ffmpeg(
     assert comandos[0][comandos[0].index("-threads") + 1] == "2"
 
 
+def test_renderizar_toma_usa_un_timeout_corto_para_cancelar_rapido(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Cancelar no debe esperar el timeout genérico de 10 minutos por una toma colgada."""
+    kwargs_capturados: dict[str, object] = {}
+
+    def _ejecutar_falso(argumentos: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        kwargs_capturados.update(kwargs)
+        Path(argumentos[-1]).write_bytes(b"\x00")
+        return subprocess.CompletedProcess(argumentos, 0)
+
+    monkeypatch.setattr(render, "ejecutar_ffmpeg", _ejecutar_falso)
+
+    toma = PlanDeToma(
+        numero_de_escena=1, imagen=None, cuadro_inicial=0, cuadros=3, inicio=0.0, fin=0.3
+    )
+    render.renderizar_toma(toma, 64, 64, 10, None, tmp_path / "t.mp4")
+
+    assert kwargs_capturados["timeout"] == render.TIMEOUT_POR_TOMA
+    assert render.TIMEOUT_POR_TOMA < 120  # bien por debajo del timeout genérico (600s)
+
+
 # --- Movimiento doodle (change `doodle-movimiento`) ----------------------------
 
 
