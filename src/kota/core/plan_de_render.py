@@ -200,6 +200,35 @@ def _es_de_enfasis(texto: str) -> bool:
     return _PATRON_DE_ENFASIS.search(texto) is not None
 
 
+def _indice_de_palabra_clave(palabras: Sequence[PalabraHablada]) -> int | None:
+    """Índice, dentro del grupo, de la palabra "clave" (change ``doodle-textura-y-subtitulos``).
+
+    Criterio elegido — **decisión mía, a revisar**: la palabra con mayor
+    duración hablada (``fin - inicio``), con empate a favor de la que
+    aparece primero (``max`` con ``key`` en Python ya se queda con la
+    primera cuando hay un empate, no hace falta desempatar a mano). Es
+    simple, no depende del idioma ni de mayúsculas/longitud en caracteres, y
+    tiene una correlación real con "la palabra que importa": en una
+    narración hablada, la palabra que el locutor enfatiza —la que suele ser
+    la clave de la frase— casi siempre se sostiene más tiempo que las
+    palabras de función alrededor.
+
+    Deliberadamente **no** se porta la heurística del boceto (mayúsculas,
+    longitud en letras, etc.): ``PLAN.md`` deja explícito que tenía huecos
+    (fallaba con texto que no venía en mayúsculas, por ejemplo) y no pide
+    reproducirla, solo "un criterio simple, documentado acá".
+
+    Devuelve ``None`` con una lista vacía (no debería pasar: quien llama
+    siempre tiene al menos una palabra en el grupo al cerrarlo) en vez de
+    levantar, para que un grupo degenerado no tire abajo todo el plan por un
+    dato que es puramente cosmético.
+    """
+    if not palabras:
+        return None
+    duraciones = [palabra.fin - palabra.inicio for palabra in palabras]
+    return max(range(len(palabras)), key=lambda indice: duraciones[indice])
+
+
 class PalabraHablada(Protocol):
     """Una palabra con su ventana de tiempo: ``texto``, ``inicio`` y ``fin``.
 
@@ -269,11 +298,25 @@ class PlanDeSubtitulo:
     Los tiempos son absolutos (segundos desde el inicio del video) y no relativos
     al bloque de audio de su escena: lo que consume esto es un archivo ASS o un
     ``.srt``, y los dos hablan en tiempo de video.
+
+    Atributos:
+        indice_palabra_clave: Posición (contando desde 0, partiendo ``texto``
+            por espacios) de la palabra "clave" del grupo — la que un preset
+            con subtítulos manuscritos resalta en rojo (change
+            ``doodle-textura-y-subtitulos``). ``None`` en un grupo vacío (no
+            debería pasar, pero es más seguro que asumir índice 0). Es un
+            dato calculado acá (ver :func:`_indice_de_palabra_clave`) y no en
+            :mod:`kota.core.subtitulos_ass`, mismo criterio que
+            :attr:`PlanDeToma.es_de_enfasis`: qué palabra cuenta como "clave"
+            es una decisión sobre el **contenido** de lo que dijo la voz, no
+            sobre cómo se dibuja. Resaltarla o no (y de qué color) es
+            decisión del preset/estilo, no de este módulo.
     """
 
     texto: str
     inicio: float
     fin: float
+    indice_palabra_clave: int | None = None
 
 
 @dataclass(frozen=True)
@@ -453,6 +496,7 @@ def construir_plan_de_subtitulos(
                 texto=" ".join(palabra.texto for palabra in actual),
                 inicio=actual[0].inicio + desplazamiento,
                 fin=actual[-1].fin + desplazamiento,
+                indice_palabra_clave=_indice_de_palabra_clave(actual),
             )
         )
 

@@ -36,6 +36,25 @@ default), sigue llamando a ``renderizar()`` sin ese parámetro — "zoom suave",
 el comportamiento de siempre. ``kota.cli`` (modo carpeta local) todavía no lo
 tiene: ver la nota de alcance en ``kota.cli.renderizar_carpeta``.
 
+Subtítulos y textura (change ``doodle-textura-y-subtitulos``)
+--------------------------------------------------------------------------------
+Mismo patrón que ``movimiento``: :func:`aplicar_preset_a_ajustes_de_render`
+agrega ``subtitulos`` (:class:`~kota.core.render.AjustesDeSubtitulos`) y
+``textura`` (:class:`~kota.core.render.AjustesDeTextura`) a
+:class:`AjustesDeRender`, interpretando
+:class:`~kota.estilos.preset.ConfiguracionDeSubtitulos`/
+:class:`~kota.estilos.preset.ConfiguracionDeTextura`. La única traducción que
+no es 1:1 es ``fuente_manuscrita``: además de elegir el nombre de fuente
+(:data:`~kota.core.subtitulos_ass.FUENTE_MANUSCRITA` vs.
+:data:`~kota.core.subtitulos_ass.FUENTE_POR_DEFECTO`), tiene que setear
+:attr:`~kota.core.render.AjustesDeSubtitulos.carpeta_de_fuentes` a
+:data:`~kota.core.subtitulos_ass.CARPETA_DE_FUENTES_VENDORIZADAS` — sin eso
+``libass`` no encuentra la fuente vendorizada (ver el gotcha real en
+:mod:`kota.core.render`, sección "``fontsdir`` del filtro ``ass=``"). Con
+``fuente_manuscrita=False`` (el default), ``carpeta_de_fuentes`` queda en
+``None`` a propósito: la fuente del sistema no necesita ``fontsdir``.
+:mod:`kota.api.trabajos` conecta los dos igual que ya conecta ``movimiento``.
+
 ``AjustesDeRender`` es un ``dataclass`` y no un ``dict`` (mismo criterio que
 :mod:`kota.core.plan_de_render`, ver su docstring "Por qué ``dataclass`` y no
 Pydantic"): es 100% derivado de un ``Preset`` ya validado, así que no hay
@@ -51,8 +70,20 @@ from dataclasses import dataclass
 
 from kota.core.esquema import Escena
 from kota.core.pedido import FORMATO_POR_DEFECTO, texto_del_pedido
-from kota.core.render import ZOOM_INCREMENTO_POR_CUADRO, ZOOM_MAXIMO, AjustesDeMovimiento
-from kota.estilos.preset import Preset
+from kota.core.render import (
+    ZOOM_INCREMENTO_POR_CUADRO,
+    ZOOM_MAXIMO,
+    AjustesDeMovimiento,
+    AjustesDeSubtitulos,
+    AjustesDeTextura,
+)
+from kota.core.subtitulos_ass import (
+    CARPETA_DE_FUENTES_VENDORIZADAS,
+    COLOR_ASS_ROJO,
+    FUENTE_MANUSCRITA,
+    FUENTE_POR_DEFECTO,
+)
+from kota.estilos.preset import ConfiguracionDeSubtitulos, ConfiguracionDeTextura, Preset
 
 
 @dataclass(frozen=True)
@@ -65,10 +96,16 @@ class AjustesDeRender:
         movimiento: Listo para pasarle a
             :func:`kota.core.render.renderizar` como
             ``ajustes_de_movimiento``.
+        subtitulos: Listo para pasarle como ``ajustes_de_subtitulos`` (change
+            ``doodle-textura-y-subtitulos``).
+        textura: Listo para pasarle como ``ajustes_de_textura`` (change
+            ``doodle-textura-y-subtitulos``).
     """
 
     segundos_por_imagen: float
     movimiento: AjustesDeMovimiento
+    subtitulos: AjustesDeSubtitulos
+    textura: AjustesDeTextura
 
 
 def aplicar_preset_a_ajustes_de_render(preset: Preset) -> AjustesDeRender:
@@ -108,7 +145,46 @@ def aplicar_preset_a_ajustes_de_render(preset: Preset) -> AjustesDeRender:
             sacudida_en_enfasis=config.sacudida_en_enfasis,
         )
 
-    return AjustesDeRender(segundos_por_imagen=preset.segundos_por_imagen, movimiento=movimiento)
+    return AjustesDeRender(
+        segundos_por_imagen=preset.segundos_por_imagen,
+        movimiento=movimiento,
+        subtitulos=_ajustes_de_subtitulos(preset.subtitulos),
+        textura=_ajustes_de_textura(preset.textura),
+    )
+
+
+def _ajustes_de_subtitulos(config: ConfiguracionDeSubtitulos | None) -> AjustesDeSubtitulos:
+    """Interpreta ``preset.subtitulos`` en :class:`~kota.core.render.AjustesDeSubtitulos`.
+
+    ``config is None`` (el default no-op) produce
+    :class:`~kota.core.render.AjustesDeSubtitulos` con sus propios defaults:
+    fuente del sistema, sin resaltar palabra clave, sin ``fontsdir`` — el
+    ``.ass`` de siempre. Ver "Subtítulos y textura" en el docstring del
+    módulo para por qué ``fuente_manuscrita`` setea también
+    ``carpeta_de_fuentes``.
+    """
+    if config is None:
+        return AjustesDeSubtitulos()
+    return AjustesDeSubtitulos(
+        fuente=FUENTE_MANUSCRITA if config.fuente_manuscrita else FUENTE_POR_DEFECTO,
+        color_de_palabra_clave=COLOR_ASS_ROJO if config.resaltar_palabra_clave else None,
+        carpeta_de_fuentes=CARPETA_DE_FUENTES_VENDORIZADAS if config.fuente_manuscrita else None,
+    )
+
+
+def _ajustes_de_textura(config: ConfiguracionDeTextura | None) -> AjustesDeTextura:
+    """Interpreta ``preset.textura`` en :class:`~kota.core.render.AjustesDeTextura`.
+
+    ``config is None`` (el default no-op) produce
+    :class:`~kota.core.render.AjustesDeTextura` con sus propios defaults:
+    ``activada=False``, sin ningún filtro agregado.
+    """
+    if config is None:
+        return AjustesDeTextura()
+    return AjustesDeTextura(
+        activada=config.activada,
+        intensidad_de_ruido=config.intensidad_de_ruido,
+    )
 
 
 def texto_del_pedido_con_preset(

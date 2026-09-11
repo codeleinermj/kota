@@ -63,7 +63,12 @@ from __future__ import annotations
 
 from kota.core.errores import ErrorDeUsuario
 from kota.core.render import MODO_POP_Y_ZOOM
-from kota.estilos.preset import ConfiguracionDeMovimiento, Preset
+from kota.estilos.preset import (
+    ConfiguracionDeMovimiento,
+    ConfiguracionDeSubtitulos,
+    ConfiguracionDeTextura,
+    Preset,
+)
 
 ID_STICKMAN_DOODLE = "stickman-doodle"
 ID_DOODLE_AMARILLO = "doodle-amarillo"
@@ -78,6 +83,22 @@ _MOVIMIENTO_DOODLE = ConfiguracionDeMovimiento(
 del módulo): los tres efectos de ``doodle-movimiento`` activados, sin
 overrides de ritmo de zoom."""
 
+_SUBTITULOS_DOODLE = ConfiguracionDeSubtitulos(
+    fuente_manuscrita=True,
+    resaltar_palabra_clave=True,
+)
+"""Subtítulos de los dos presets doodle (change ``doodle-textura-y-subtitulos``):
+fuente manuscrita vendorizada + palabra clave en rojo — el patrón de
+``PLAN.md`` ("el rojo es el color de alarma en 4 de 5 referencias"), y el
+estilo manuscrito que describen las dos referencias doodle del catálogo."""
+
+_TEXTURA_DOODLE = ConfiguracionDeTextura(activada=True)
+"""Textura de los dos presets doodle: activada con la intensidad por defecto
+(:data:`~kota.core.render.NOISE_ALLS_POR_DEFECTO`, ya elegida como "sutil,
+legible" — ver su docstring). Ninguno de los dos presets pide un valor
+distinto: no hay todavía evidencia de que necesiten intensidades diferentes
+entre sí."""
+
 _PRESETS: dict[str, Preset] = {
     ID_STICKMAN_DOODLE: Preset(
         id=ID_STICKMAN_DOODLE,
@@ -89,6 +110,8 @@ _PRESETS: dict[str, Preset] = {
         ),
         segundos_por_imagen=3.0,
         movimiento=_MOVIMIENTO_DOODLE,
+        subtitulos=_SUBTITULOS_DOODLE,
+        textura=_TEXTURA_DOODLE,
     ),
     ID_DOODLE_AMARILLO: Preset(
         id=ID_DOODLE_AMARILLO,
@@ -101,6 +124,8 @@ _PRESETS: dict[str, Preset] = {
         ),
         segundos_por_imagen=4.0,
         movimiento=_MOVIMIENTO_DOODLE,
+        subtitulos=_SUBTITULOS_DOODLE,
+        textura=_TEXTURA_DOODLE,
     ),
 }
 

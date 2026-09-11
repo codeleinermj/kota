@@ -19,6 +19,12 @@ from kota.core.render import (
     ZOOM_INCREMENTO_POR_CUADRO,
     ZOOM_MAXIMO,
 )
+from kota.core.subtitulos_ass import (
+    CARPETA_DE_FUENTES_VENDORIZADAS,
+    COLOR_ASS_ROJO,
+    FUENTE_MANUSCRITA,
+    FUENTE_POR_DEFECTO,
+)
 from kota.estilos.catalogo import (
     ID_DOODLE_AMARILLO,
     ID_STICKMAN_DOODLE,
@@ -29,7 +35,12 @@ from kota.estilos.interprete import (
     aplicar_preset_a_ajustes_de_render,
     texto_del_pedido_con_preset,
 )
-from kota.estilos.preset import ConfiguracionDeMovimiento, Preset
+from kota.estilos.preset import (
+    ConfiguracionDeMovimiento,
+    ConfiguracionDeSubtitulos,
+    ConfiguracionDeTextura,
+    Preset,
+)
 
 # --- Catálogo -----------------------------------------------------------------
 
@@ -185,3 +196,39 @@ def test_configuracion_de_movimiento_con_modo_no_soportado_levanta_error_de_usua
         ConfiguracionDeMovimiento(modo="sacudida")  # type: ignore[arg-type]
 
     assert excinfo.value.codigo == "tipo_de_movimiento_no_soportado"
+
+
+# --- Intérprete: subtítulos y textura (change `doodle-textura-y-subtitulos`) --
+
+
+def test_preset_sin_subtitulos_ni_textura_reproduce_el_comportamiento_actual() -> None:
+    """El preset "no-op" (sin `subtitulos` ni `textura`) no cambia el render de hoy."""
+    preset = Preset(
+        id="neutro", nombre="Neutro", estilo_de_imagen="flat cartoon", segundos_por_imagen=3.0
+    )
+
+    ajustes = aplicar_preset_a_ajustes_de_render(preset)
+
+    assert ajustes.subtitulos.fuente == FUENTE_POR_DEFECTO
+    assert ajustes.subtitulos.color_de_palabra_clave is None
+    assert ajustes.subtitulos.carpeta_de_fuentes is None
+    assert ajustes.textura.activada is False
+
+
+def test_preset_con_subtitulos_manuscritos_setea_fuente_carpeta_y_color_de_clave() -> None:
+    preset = Preset(
+        id="doodle-subs",
+        nombre="Doodle subs",
+        estilo_de_imagen="flat cartoon",
+        segundos_por_imagen=3.0,
+        subtitulos=ConfiguracionDeSubtitulos(fuente_manuscrita=True, resaltar_palabra_clave=True),
+        textura=ConfiguracionDeTextura(activada=True, intensidad_de_ruido=12),
+    )
+
+    ajustes = aplicar_preset_a_ajustes_de_render(preset)
+
+    assert ajustes.subtitulos.fuente == FUENTE_MANUSCRITA
+    assert ajustes.subtitulos.carpeta_de_fuentes == CARPETA_DE_FUENTES_VENDORIZADAS
+    assert ajustes.subtitulos.color_de_palabra_clave == COLOR_ASS_ROJO
+    assert ajustes.textura.activada is True
+    assert ajustes.textura.intensidad_de_ruido == 12

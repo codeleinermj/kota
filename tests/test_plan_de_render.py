@@ -20,6 +20,7 @@ from kota.core.plan_de_render import (
     PAUSA_ENTRE_ESCENAS_POR_DEFECTO,
     SALTO_QUE_CORTA_SUBTITULO,
     _es_de_enfasis,
+    _indice_de_palabra_clave,
     construir_plan_de_render,
     construir_plan_de_subtitulos,
     construir_plan_de_tomas,
@@ -178,6 +179,46 @@ def test_max_palabras_menor_a_uno_levanta_error_de_sistema() -> None:
         construir_plan_de_subtitulos(_palabras_seguidas(3), max_palabras=0)
 
     assert excepcion.value.codigo == "parametro_de_render_invalido"
+
+
+# --- Palabra clave (change `doodle-textura-y-subtitulos`) --------------------
+
+
+def test_indice_de_palabra_clave_elige_la_de_mayor_duracion() -> None:
+    """Criterio elegido: la palabra que la voz sostiene más tiempo, no la más larga en letras."""
+    palabras = [
+        PalabraConTiempo(texto="un", inicio=0.0, fin=0.1),
+        PalabraConTiempo(texto="incendio", inicio=0.1, fin=0.9),  # 0.8s: la más sostenida.
+        PalabraConTiempo(texto="grande", inicio=0.9, fin=1.1),
+    ]
+
+    assert _indice_de_palabra_clave(palabras) == 1
+
+
+def test_indice_de_palabra_clave_con_empate_gana_la_primera() -> None:
+    palabras = [
+        PalabraConTiempo(texto="rojo", inicio=0.0, fin=0.3),
+        PalabraConTiempo(texto="azul", inicio=0.3, fin=0.6),  # misma duración que "rojo".
+    ]
+
+    assert _indice_de_palabra_clave(palabras) == 0
+
+
+def test_construir_plan_de_subtitulos_marca_el_indice_de_palabra_clave_por_grupo() -> None:
+    """El índice es relativo a cada grupo, no a la lista completa de palabras."""
+    palabras = [
+        PalabraConTiempo(texto="hola", inicio=0.0, fin=0.2),
+        PalabraConTiempo(texto="mundo", inicio=0.2, fin=1.0),  # clave del primer grupo.
+        PalabraConTiempo(
+            texto="chau", inicio=0.2 + SALTO_QUE_CORTA_SUBTITULO + 1.0, fin=2.5
+        ),  # clave del segundo grupo (único).
+    ]
+
+    grupos = construir_plan_de_subtitulos(palabras, max_palabras=2)
+
+    assert [grupo.texto for grupo in grupos] == ["hola mundo", "chau"]
+    assert grupos[0].indice_palabra_clave == 1
+    assert grupos[1].indice_palabra_clave == 0
 
 
 # --- Plan completo -----------------------------------------------------------

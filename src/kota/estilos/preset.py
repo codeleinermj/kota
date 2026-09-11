@@ -22,17 +22,26 @@ un preset sin tocar Python, ``Preset`` ya es un ``BaseModel`` y
 cambiar el formato interno. Se difiere a propósito (Fase 4 de ``PLAN.md``
 apunta a "un preset nuevo creado sin tocar código Python").
 
-Campos "placeholder" (``subtitulos``, ``sonidos``, ``transiciones``, ``boil``)
+Campos "placeholder" (``sonidos``, ``transiciones``, ``boil``)
 --------------------------------------------------------------------------------
 Este change define la **forma** del preset, no todos sus efectos: los changes
-siguientes (``doodle-textura-y-subtitulos``, sonidos, transiciones) todavía no
-existen. Para que agregar cada uno sea barato — y para no inventar hoy un
-esquema que va a cambiar en cada uno de esos changes — estos campos son
-``dict | None`` sin validar su forma interna acá: quien conoce (y valida) las
-claves de cada uno es :mod:`kota.estilos.interprete`, que crece un campo a la
-vez a medida que cada efecto se implementa. ``None`` (el default de todos) es
-el "no-op" que hace que un preset sin ninguno de estos campos produzca
-exactamente el comportamiento actual del motor.
+siguientes (sonidos, transiciones) todavía no existen. Para que agregar cada
+uno sea barato — y para no inventar hoy un esquema que va a cambiar en cada
+uno de esos changes — estos campos son ``dict | None`` sin validar su forma
+interna acá: quien conoce (y valida) las claves de cada uno es
+:mod:`kota.estilos.interprete`, que crece un campo a la vez a medida que cada
+efecto se implementa. ``None`` (el default de todos) es el "no-op" que hace
+que un preset sin ninguno de estos campos produzca exactamente el
+comportamiento actual del motor.
+
+``subtitulos`` y ``textura`` ya no son placeholders (change ``doodle-textura-y-subtitulos``)
+--------------------------------------------------------------------------------
+Mismo criterio que ``movimiento`` abajo: ya se sabe la forma completa que
+necesitan (fuente manuscrita sí/no, resaltar palabra clave sí/no; textura
+activada sí/no y con qué intensidad), así que pasan a ser
+:class:`ConfiguracionDeSubtitulos`/:class:`ConfiguracionDeTextura` — modelos
+Pydantic propios con validación acá — en vez de ``dict`` libre. ``None`` (el
+default de los dos) sigue siendo el "no-op".
 
 ``movimiento`` ya no es un placeholder (change ``doodle-movimiento``)
 --------------------------------------------------------------------------------
@@ -56,7 +65,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from kota.core.errores import ErrorDeUsuario
-from kota.core.render import MODO_POP_Y_ZOOM, MODO_ZOOM_SUAVE
+from kota.core.render import MODO_POP_Y_ZOOM, MODO_ZOOM_SUAVE, NOISE_ALLS_POR_DEFECTO
+
+_MAXIMO_INTENSIDAD_DE_RUIDO = 100
+"""Tope del parámetro ``alls=`` del filtro ``noise`` de FFmpeg (0-100, ver su
+documentación). Un valor más alto no es un error de FFmpeg, pero sí algo que
+``Preset`` puede rechazar de entrada: nadie quiere una textura que tape el
+video."""
 
 _MAXIMO_SEGUNDOS_POR_IMAGEN = 60.0
 """Mismo tope que :data:`kota.core.esquema.Proyecto.segundos_por_imagen`: un
@@ -129,6 +144,74 @@ class ConfiguracionDeMovimiento(BaseModel):
         return valor
 
 
+class ConfiguracionDeSubtitulos(BaseModel):
+    """Estilo de los subtítulos de un preset (change ``doodle-textura-y-subtitulos``).
+
+    Dos flags booleanos y nada de ``dict`` libre, a diferencia del
+    placeholder que reemplaza: ya se sabe la forma completa que necesita
+    este change (fuente manuscrita sí/no, resaltar la palabra clave sí/no),
+    así que —mismo criterio que :class:`ConfiguracionDeMovimiento`— no hay
+    motivo para diferir la validación al intérprete.
+
+    Atributos:
+        fuente_manuscrita: Si es ``True``, usa
+            :data:`~kota.core.subtitulos_ass.FUENTE_MANUSCRITA` (Patrick
+            Hand, vendorizada) en vez de
+            :data:`~kota.core.subtitulos_ass.FUENTE_POR_DEFECTO` (Arial).
+            :mod:`kota.estilos.interprete` es quien traduce esto a
+            :attr:`~kota.core.render.AjustesDeSubtitulos.carpeta_de_fuentes`
+            (el ``fontsdir=`` que hace falta para que la fuente vendorizada
+            se vea, ver el gotcha en :mod:`kota.core.subtitulos_ass`).
+        resaltar_palabra_clave: Si es ``True``, la palabra clave de cada
+            grupo (:attr:`~kota.core.plan_de_render.PlanDeSubtitulo.indice_palabra_clave`)
+            se quema en :data:`~kota.core.subtitulos_ass.COLOR_ASS_ROJO`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    fuente_manuscrita: bool = False
+    resaltar_palabra_clave: bool = False
+
+
+class ConfiguracionDeTextura(BaseModel):
+    """Textura de "papel" + viñeta de un preset (change ``doodle-textura-y-subtitulos``).
+
+    Es un campo nuevo (no un placeholder que ya existiera en
+    ``estilos-como-presets``): ese change no anticipó textura como concepto
+    separado de ``subtitulos``/``sonidos``/``transiciones``/``boil``.
+
+    Atributos:
+        activada: Si es ``False`` (el default), el preset no agrega ningún
+            filtro de textura — mismo render que sin este campo.
+        intensidad_de_ruido: Ver
+            :attr:`~kota.core.render.AjustesDeTextura.intensidad_de_ruido`
+            (``alls=`` del filtro ``noise`` de FFmpeg, 0-100). Sin efecto si
+            ``activada`` es ``False``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    activada: bool = False
+    intensidad_de_ruido: int = NOISE_ALLS_POR_DEFECTO
+
+    @field_validator("intensidad_de_ruido", mode="before")
+    @classmethod
+    def _validar_intensidad_de_ruido(cls, valor: object) -> int:
+        if isinstance(valor, bool) or not isinstance(valor, int):
+            raise ErrorDeUsuario(
+                "La intensidad de ruido de la textura tiene que ser un entero "
+                f"entre 0 y {_MAXIMO_INTENSIDAD_DE_RUIDO}.",
+                codigo="preset_campo_invalido",
+            )
+        if not 0 <= valor <= _MAXIMO_INTENSIDAD_DE_RUIDO:
+            raise ErrorDeUsuario(
+                "La intensidad de ruido de la textura tiene que ser un entero "
+                f"entre 0 y {_MAXIMO_INTENSIDAD_DE_RUIDO}.",
+                codigo="preset_campo_invalido",
+            )
+        return valor
+
+
 class Preset(BaseModel):
     """Un estilo de edición declarativo: qué pedir y a qué ritmo, con
     placeholders para los efectos que todavía no existen (ver el docstring
@@ -157,14 +240,21 @@ class Preset(BaseModel):
             :mod:`kota.core.render`) — igual que
             ``ConfiguracionDeMovimiento()`` sin argumentos, que tiene los
             mismos defaults.
-        subtitulos: Placeholder de ``doodle-textura-y-subtitulos`` (estilo de
-            fuente, color de la palabra clave). Sin efecto todavía.
+        subtitulos: :class:`ConfiguracionDeSubtitulos` (change
+            ``doodle-textura-y-subtitulos``) o ``None``. Ya no es un
+            placeholder — ``None`` sigue siendo el "no-op" (subtítulos con
+            la fuente del sistema, sin resaltar nada), igual que
+            ``ConfiguracionDeSubtitulos()`` sin argumentos.
         sonidos: Placeholder de un change futuro de sonidos. Sin efecto
             todavía.
         transiciones: Placeholder de ``doodle-transiciones``. Sin efecto
             todavía.
         boil: Placeholder del efecto "boil" (temblor de trazo). Sin efecto
             todavía.
+        textura: :class:`ConfiguracionDeTextura` (change
+            ``doodle-textura-y-subtitulos``) o ``None``. ``None`` (el
+            default) no agrega ninguna textura — igual que
+            ``ConfiguracionDeTextura()`` sin argumentos.
         semilla_base: Semilla para la variación determinística de los
             efectos con azar. Sigue sin usarse en ningún cálculo (distinta de
             :attr:`kota.core.plan_de_render.PlanDeRender.semilla`, que
@@ -182,10 +272,11 @@ class Preset(BaseModel):
     estilo_de_imagen: str
     segundos_por_imagen: float
     movimiento: ConfiguracionDeMovimiento | None = None
-    subtitulos: dict | None = None
+    subtitulos: ConfiguracionDeSubtitulos | None = None
     sonidos: dict | None = None
     transiciones: dict | None = None
     boil: dict | None = None
+    textura: ConfiguracionDeTextura | None = None
     semilla_base: int = 0
 
     @field_validator("id", mode="before")

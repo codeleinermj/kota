@@ -432,6 +432,118 @@ def test_parametros_de_sacudida_pueden_diferir_con_semillas_distintas() -> None:
     assert len(resultados) > 1
 
 
+# --- Textura y subtítulos con fuente vendorizada (change `doodle-textura-y-subtitulos`) --
+
+
+def test_filtro_textura_activada_incluye_noise_y_vignette() -> None:
+    filtro = render._filtro_textura(render.AjustesDeTextura(activada=True, intensidad_de_ruido=5))
+
+    assert filtro is not None
+    assert "noise=alls=5" in filtro
+    assert "vignette" in filtro
+
+
+def test_filtro_textura_desactivada_da_none() -> None:
+    assert render._filtro_textura(render.AjustesDeTextura(activada=False)) is None
+
+
+def test_renderizar_toma_agrega_fontsdir_cuando_hay_carpeta_de_fuentes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`AjustesDeSubtitulos.carpeta_de_fuentes` tiene que llegar como `fontsdir=` al filtro `ass=`.
+
+    Es el arreglo del gotcha real (ver el docstring del módulo): sin esto,
+    `libass` no encuentra una fuente vendorizada y cae en silencio a Arial.
+    """
+    comandos: list[list[str]] = []
+
+    def _ejecutar_falso(argumentos: list[str], **_: object) -> subprocess.CompletedProcess:
+        comandos.append(argumentos)
+        Path(argumentos[-1]).write_bytes(b"\x00")
+        return subprocess.CompletedProcess(argumentos, 0)
+
+    monkeypatch.setattr(render, "ejecutar_ffmpeg", _ejecutar_falso)
+
+    ass_path = tmp_path / "subs.ass"
+    ass_path.write_text("[Script Info]\n", encoding="utf-8")
+    carpeta_de_fuentes = tmp_path / "fuentes"
+    carpeta_de_fuentes.mkdir()
+    toma = PlanDeToma(
+        numero_de_escena=1, imagen=None, cuadro_inicial=0, cuadros=3, inicio=0.0, fin=0.3
+    )
+
+    render.renderizar_toma(
+        toma,
+        64,
+        64,
+        10,
+        ass_path,
+        tmp_path / "t.mp4",
+        ajustes_de_subtitulos=render.AjustesDeSubtitulos(carpeta_de_fuentes=carpeta_de_fuentes),
+    )
+
+    filtro_usado = comandos[0][comandos[0].index("-vf") + 1]
+    assert "fontsdir=" in filtro_usado
+
+
+def test_renderizar_toma_sin_ajustes_nuevos_no_agrega_fontsdir_ni_textura(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Regresión: sin `ajustes_de_subtitulos`/`ajustes_de_textura`, el filtro es el de siempre."""
+    comandos: list[list[str]] = []
+
+    def _ejecutar_falso(argumentos: list[str], **_: object) -> subprocess.CompletedProcess:
+        comandos.append(argumentos)
+        Path(argumentos[-1]).write_bytes(b"\x00")
+        return subprocess.CompletedProcess(argumentos, 0)
+
+    monkeypatch.setattr(render, "ejecutar_ffmpeg", _ejecutar_falso)
+
+    ass_path = tmp_path / "subs.ass"
+    ass_path.write_text("[Script Info]\n", encoding="utf-8")
+    toma = PlanDeToma(
+        numero_de_escena=1, imagen=None, cuadro_inicial=0, cuadros=3, inicio=0.0, fin=0.3
+    )
+
+    render.renderizar_toma(toma, 64, 64, 10, ass_path, tmp_path / "t.mp4")
+
+    filtro_usado = comandos[0][comandos[0].index("-vf") + 1]
+    assert "fontsdir=" not in filtro_usado
+    assert "noise=" not in filtro_usado
+
+
+def test_renderizar_con_textura_activada_produce_un_mp4_valido(tmp_path: Path) -> None:
+    """Render real chico con textura: el pipeline no se rompe (no valida el resultado visual)."""
+    imagenes = {
+        1: _imagen_de_prueba(tmp_path / "001.png", (200, 30, 30)),
+        2: _imagen_de_prueba(tmp_path / "002.png", (30, 30, 200)),
+    }
+    escenas = [
+        Escena(numero=1, texto="Primera escena de prueba."),
+        Escena(numero=2, texto="Segunda escena de prueba."),
+    ]
+    duraciones = [0.6, 0.6]
+    fps = 10
+
+    plan = construir_plan_de_render(escenas, duraciones, [[], []], imagenes=imagenes, fps=fps)
+    narracion = _wav_de_silencio(tmp_path / "narracion.wav", plan.duracion_total)
+    destino = tmp_path / "final.mp4"
+
+    ruta_final = render.renderizar(
+        plan,
+        tmp_path / "trabajo",
+        destino,
+        narracion=narracion,
+        ancho=64,
+        alto=64,
+        ajustes_de_textura=render.AjustesDeTextura(activada=True),
+    )
+
+    assert ruta_final == destino
+    assert destino.is_file()
+    assert destino.stat().st_size > 0
+
+
 def test_renderizar_con_modo_pop_y_zoom_produce_un_mp4_valido(tmp_path: Path) -> None:
     """Render real chico con el modo nuevo activado (mismo patrón que el test de integración)."""
     imagenes = {

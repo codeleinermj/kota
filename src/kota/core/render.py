@@ -65,6 +65,41 @@ para verlo. La salida es pasarle ``-framerate <fps>`` a la entrada para que el
 demuxer produzca cuadros al mismo ritmo que la salida; ``-frames:v`` sigue
 siendo el que fija la cantidad exacta.
 
+``fontsdir`` del filtro ``ass=``, no ``fontconfig`` del sistema (change
+``doodle-textura-y-subtitulos``)
+--------------------------------------------------------------------------------
+La fuente manuscrita vendorizada (``assets/fuentes/PatrickHand-Regular.ttf``,
+ver :mod:`kota.core.subtitulos_ass`) no está instalada en el sistema
+operativo, y el proveedor de fuentes que usa ``libass`` en este build
+(``directwrite`` con GDI en Windows) resuelve nombres de familia contra las
+fuentes instaladas — sin ayuda cae en silencio a ``ArialMT``, verificado
+corriendo FFmpeg de verdad con ``-loglevel verbose`` (``fontselect: (Patrick
+Hand, 400, 0) -> ArialMT``). La opción del filtro ``ass=`` que arregla esto es
+``fontsdir=<carpeta>`` (:func:`renderizar_toma` la agrega cuando
+:attr:`AjustesDeSubtitulos.carpeta_de_fuentes` no es ``None``): con eso,
+``fontselect`` resuelve ``PatrickHand-Regular`` de verdad, confirmado
+comparando el frame renderizado. La alternativa —instalar la fuente en la
+caché de ``fontconfig`` del sistema (``fc-cache``, o copiarla a
+``C:\\Windows\\Fonts``)— se descartó: tocaría el sistema del usuario en cada
+instalación/render, mientras que ``fontsdir`` es una opción del proceso de
+FFmpeg que no deja nada instalado.
+
+Textura de "papel": filtros, no una imagen (change ``doodle-textura-y-subtitulos``)
+--------------------------------------------------------------------------------
+:class:`AjustesDeTextura` no usa ningún archivo de imagen de textura —eso
+sería otro asset a conseguir y vendorizar, fuera del alcance de este
+change—: ``noise`` (grano) + ``vignette`` (oscurecimiento suave en las
+esquinas), dos filtros estándar del FFmpeg empaquetado (verificados con
+``ffmpeg -filters``), aproximan el efecto "papel viejo" a costo bajo. Se
+aplican en el filtergraph de **cada toma** (no como una pasada extra de
+overlay sobre el video ya unido) porque es lo más simple que no toca
+``unir_tomas``/``mezclar_audio``: una sola pasada de ``ffmpeg`` por toma
+sigue alcanzando, sin un segundo paso de composición ni un video intermedio
+más. El orden en el filtergraph es movimiento -> textura -> subtítulos: la
+textura queda "debajo" del texto quemado, para que el grano no reduzca la
+legibilidad del subtítulo (pedido explícito: "intensidad razonable, que siga
+siendo legible").
+
 Rutas con espacios/paréntesis y el escape del filtergraph en Windows
 --------------------------------------------------------------------------------
 Un ``.ass`` que Kota escribe siempre bajo ``KOTA_DATOS`` puede terminar en
@@ -95,7 +130,12 @@ from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 from kota.core.ffmpeg import ejecutar_ffmpeg
 from kota.core.plan_de_render import PlanDeRender, PlanDeSubtitulo, PlanDeToma
 from kota.core.registro import obtener_logger
-from kota.core.subtitulos_ass import ALTO_16_9, ANCHO_16_9, generar_ass
+from kota.core.subtitulos_ass import (
+    ALTO_16_9,
+    ANCHO_16_9,
+    FUENTE_POR_DEFECTO,
+    generar_ass,
+)
 
 logger = obtener_logger(__name__)
 
@@ -180,6 +220,83 @@ class AjustesDeMovimiento:
     pop_activado: bool = False
     cadencia_a_dos: bool = False
     sacudida_en_enfasis: bool = False
+
+
+@dataclass(frozen=True)
+class AjustesDeSubtitulos:
+    """Parámetros de estilo de los subtítulos quemados (change ``doodle-textura-y-subtitulos``).
+
+    El default de cada campo reproduce exactamente el ``.ass`` de siempre
+    (:data:`~kota.core.subtitulos_ass.FUENTE_POR_DEFECTO`, sin resaltar
+    ninguna palabra, sin ``fontsdir`` extra): :func:`renderizar_toma` sin
+    ``ajustes_de_subtitulos`` (o con uno construido sin argumentos) da el
+    mismo archivo ``.ass`` y el mismo filtro ``ass=`` que antes de este
+    change. :mod:`kota.estilos.interprete` arma este objeto a partir de un
+    :class:`~kota.estilos.preset.Preset`.
+
+    Atributos:
+        fuente: ``Fontname:`` del estilo ``.ass`` (ver
+            :func:`~kota.core.subtitulos_ass.generar_ass`).
+        color_de_palabra_clave: Tag de color ASS (``&HBBGGRR&``) para la
+            palabra clave de cada grupo, o ``None`` para no resaltar nada —
+            ver :data:`~kota.core.subtitulos_ass.COLOR_ASS_ROJO`.
+        carpeta_de_fuentes: Carpeta a pasarle como ``fontsdir=`` al filtro
+            ``ass=`` (ver el gotcha real documentado en
+            :mod:`kota.core.subtitulos_ass`: sin esto, una fuente
+            vendorizada que no está instalada en el sistema cae en silencio
+            a un fallback sans-serif). ``None`` no agrega la opción —
+            correcto para :attr:`fuente` igual a
+            :data:`~kota.core.subtitulos_ass.FUENTE_POR_DEFECTO`, que
+            ``libass`` ya resuelve contra las fuentes del sistema.
+    """
+
+    fuente: str = FUENTE_POR_DEFECTO
+    color_de_palabra_clave: str | None = None
+    carpeta_de_fuentes: Path | None = None
+
+
+NOISE_ALLS_POR_DEFECTO = 8
+"""Fuerza del filtro ``noise`` (``alls=``, 0-100) de la textura de "papel"
+(ver :class:`AjustesDeTextura`). 8 es sutil a propósito: ``PLAN.md`` pide
+"intensidad razonable (no exagerada), que siga siendo legible" — un grano
+visible pero que no compita con el contraste del subtítulo quemado encima."""
+
+_FILTRO_TEXTURA = "noise=alls={intensidad}:allf=t+u,vignette=PI/5"
+"""Aproximación barata a "textura de papel + viñeta" con filtros estándar de
+FFmpeg, sin ningún archivo de imagen de por medio (ver la decisión en el
+docstring del módulo, "Textura de papel..."). ``allf=t+u`` (temporal +
+uniforme) hace que el grano cambie cuadro a cuadro, más parecido a grano de
+película/papel que un patrón de ruido estático repetido. ``vignette=PI/5``
+es el ángulo por defecto que documenta el propio filtro de FFmpeg — un
+oscurecimiento suave en las esquinas, no dramático."""
+
+
+@dataclass(frozen=True)
+class AjustesDeTextura:
+    """Textura de "papel" + viñeta sobre el video (change ``doodle-textura-y-subtitulos``).
+
+    Decisión — **decisión mía, a revisar**: no hay ningún archivo de imagen
+    de textura real (eso sería otro asset a conseguir, fuera del alcance de
+    este change); en su lugar, ``noise`` + ``vignette`` (dos filtros
+    estándar de FFmpeg, verificados presentes en el binario que empaqueta
+    Kota — ``ffmpeg -filters``) aproximan el efecto sin depender de un
+    archivo. Cambiar esto por una textura de imagen real más adelante no
+    cambiaría la interfaz de :class:`AjustesDeTextura` (seguiría siendo
+    ``activada``/``intensidad``), solo :func:`_filtro_textura`.
+
+    ``activada=False`` (el default) no agrega ningún filtro: mismo
+    filtergraph que antes de este change.
+    """
+
+    activada: bool = False
+    intensidad_de_ruido: int = NOISE_ALLS_POR_DEFECTO
+
+
+def _filtro_textura(ajustes: AjustesDeTextura) -> str | None:
+    """El filtro ``noise,vignette`` de :data:`_FILTRO_TEXTURA`, o ``None`` si no está activada."""
+    if not ajustes.activada:
+        return None
+    return _FILTRO_TEXTURA.format(intensidad=ajustes.intensidad_de_ruido)
 
 
 COLOR_DE_RELLENO = "black"
@@ -379,9 +496,11 @@ def renderizar_toma(
     *,
     hilos_de_encoder: int | None = None,
     ajustes_de_movimiento: AjustesDeMovimiento | None = None,
+    ajustes_de_subtitulos: AjustesDeSubtitulos | None = None,
+    ajustes_de_textura: AjustesDeTextura | None = None,
     semilla: int = 0,
 ) -> None:
-    """Renderiza una toma: imagen (o fondo liso) + movimiento + subtítulos quemados.
+    """Renderiza una toma: imagen (o fondo liso) + movimiento + textura + subtítulos quemados.
 
     No dibuja transiciones: :attr:`PlanDeToma.imagen_anterior` está en el
     plan para que ``doodle-transiciones`` (Fase 3) lo use más adelante, pero
@@ -407,6 +526,16 @@ def renderizar_toma(
             "zoom suave" de siempre —:class:`AjustesDeMovimiento` por su
             cuenta ya tiene ese default, así que un llamador que no pasa este
             argumento nunca nota el change.
+        ajustes_de_subtitulos: Solo afecta el filtro ``ass=`` (agrega
+            ``fontsdir=`` si :attr:`AjustesDeSubtitulos.carpeta_de_fuentes`
+            no es ``None``, ver el gotcha en
+            :mod:`kota.core.subtitulos_ass`). El *contenido* del ``.ass``
+            —fuente y color de la palabra clave— ya viene decidido en
+            ``ass_path``, que arma :func:`_ass_de_la_toma` antes de llamar
+            acá. ``None`` (el default) no agrega ``fontsdir``.
+        ajustes_de_textura: Textura de "papel" + viñeta (change
+            ``doodle-textura-y-subtitulos``). ``None`` (el default) no agrega
+            ningún filtro.
         semilla: Semilla para la sacudida de énfasis
             (:attr:`AjustesDeMovimiento.sacudida_en_enfasis`), normalmente
             :attr:`~kota.core.plan_de_render.PlanDeRender.semilla`. Se combina
@@ -468,8 +597,18 @@ def renderizar_toma(
         ]
         filtros = []
 
+    filtro_de_textura = _filtro_textura(ajustes_de_textura or AjustesDeTextura())
+    if filtro_de_textura is not None:
+        filtros.append(filtro_de_textura)
+
     if ass_path is not None:
-        filtros.append(f"ass={_ruta_para_filtro(ass_path)}")
+        filtro_ass = f"ass={_ruta_para_filtro(ass_path)}"
+        carpeta_de_fuentes = (
+            ajustes_de_subtitulos.carpeta_de_fuentes if ajustes_de_subtitulos else None
+        )
+        if carpeta_de_fuentes is not None:
+            filtro_ass += f":fontsdir={_ruta_para_filtro(carpeta_de_fuentes)}"
+        filtros.append(filtro_ass)
 
     argumentos = [*entrada]
     if filtros:
@@ -634,24 +773,39 @@ def _ass_de_la_toma(
     subtitulos: Sequence[PlanDeSubtitulo],
     carpeta: Path,
     indice: int,
+    *,
+    ajustes_de_subtitulos: AjustesDeSubtitulos | None = None,
 ) -> Path | None:
     """Recorta y desplaza los subtítulos que caen en ``[toma.inicio, toma.fin)``.
 
     Ver "Un .ass por toma, no uno global" en el docstring del módulo.
     Devuelve ``None`` (sin escribir archivo) si ninguno cae en la ventana.
+
+    ``ajustes_de_subtitulos`` decide ``fuente``/``color_de_palabra_clave`` del
+    ``.ass`` (:attr:`PlanDeSubtitulo.indice_palabra_clave` viaja intacto desde
+    el plan, así que la palabra resaltada es la misma sin importar en qué
+    toma cae). ``None`` (el default) usa los defaults de
+    :func:`~kota.core.subtitulos_ass.generar_ass` — el ``.ass`` de siempre.
     """
     de_la_toma = [
         PlanDeSubtitulo(
             texto=subtitulo.texto,
             inicio=subtitulo.inicio - toma.inicio,
             fin=subtitulo.fin - toma.inicio,
+            indice_palabra_clave=subtitulo.indice_palabra_clave,
         )
         for subtitulo in subtitulos
         if toma.inicio <= subtitulo.inicio < toma.fin
     ]
     if not de_la_toma:
         return None
-    return generar_ass(de_la_toma, carpeta / f"toma_{indice:04d}.ass")
+    ajustes = ajustes_de_subtitulos or AjustesDeSubtitulos()
+    return generar_ass(
+        de_la_toma,
+        carpeta / f"toma_{indice:04d}.ass",
+        fuente=ajustes.fuente,
+        color_de_palabra_clave=ajustes.color_de_palabra_clave,
+    )
 
 
 def renderizar(
@@ -669,6 +823,8 @@ def renderizar(
     avisar_progreso: Callable[[int, int], None] | None = None,
     cancelar: threading.Event | None = None,
     ajustes_de_movimiento: AjustesDeMovimiento | None = None,
+    ajustes_de_subtitulos: AjustesDeSubtitulos | None = None,
+    ajustes_de_textura: AjustesDeTextura | None = None,
 ) -> Path:
     """Orquesta el render completo: una toma por escena, unión y mezcla de audio.
 
@@ -732,6 +888,13 @@ def renderizar(
         ajustes_de_movimiento: Se pasa tal cual a cada :func:`renderizar_toma`,
             junto con ``plan.semilla`` (change ``doodle-movimiento``). ``None``
             (el default) da el "zoom suave" de siempre.
+        ajustes_de_subtitulos: Se pasa a cada :func:`_ass_de_la_toma` (decide
+            fuente/color del ``.ass``) y a cada :func:`renderizar_toma`
+            (decide el ``fontsdir=`` del filtro). ``None`` (el default) da
+            los subtítulos de siempre: fuente del sistema, sin resaltar.
+        ajustes_de_textura: Se pasa tal cual a cada :func:`renderizar_toma`
+            (change ``doodle-textura-y-subtitulos``). ``None`` (el default)
+            no agrega textura.
 
     Returns:
         ``destino``.
@@ -772,7 +935,13 @@ def renderizar(
                     "El render se canceló.",
                     codigo=RENDER_CANCELADO,
                 )
-            ass_path = _ass_de_la_toma(toma, plan.subtitulos, carpeta_de_trabajo, indice)
+            ass_path = _ass_de_la_toma(
+                toma,
+                plan.subtitulos,
+                carpeta_de_trabajo,
+                indice,
+                ajustes_de_subtitulos=ajustes_de_subtitulos,
+            )
             renderizar_toma(
                 toma,
                 ancho,
@@ -782,6 +951,8 @@ def renderizar(
                 rutas_de_tomas[indice],
                 hilos_de_encoder=hilos_de_encoder,
                 ajustes_de_movimiento=ajustes_de_movimiento,
+                ajustes_de_subtitulos=ajustes_de_subtitulos,
+                ajustes_de_textura=ajustes_de_textura,
                 semilla=plan.semilla,
             )
             logger.debug(

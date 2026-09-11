@@ -51,7 +51,7 @@ from kota.core.imagenes import emparejar_por_numero, listar_imagenes
 from kota.core.plan_de_render import FPS_POR_DEFECTO, construir_plan_de_render
 from kota.core.proyecto import cargar, carpeta_de_proyecto
 from kota.core.registro import obtener_logger
-from kota.core.render import AjustesDeMovimiento, renderizar
+from kota.core.render import AjustesDeMovimiento, AjustesDeSubtitulos, AjustesDeTextura, renderizar
 from kota.core.subtitulos_ass import ALTO_16_9, ANCHO_16_9
 from kota.estilos.catalogo import obtener_preset
 from kota.estilos.interprete import aplicar_preset_a_ajustes_de_render
@@ -323,14 +323,21 @@ def ejecutar_render_en_hilo(
         proyecto: Proyecto = cargar(id_proyecto)
         carpeta = carpeta_de_proyecto(id_proyecto)
 
-        # Preset elegido (change `conectar-presets`): `preset_id is None` es
-        # "sin preset" y deja `ajustes_de_movimiento=None`, que es
-        # exactamente el default de `render.renderizar` (zoom suave, sin
-        # cambios de comportamiento respecto de antes de este change).
+        # Preset elegido (change `conectar-presets`, extendido en
+        # `doodle-textura-y-subtitulos`): `preset_id is None` es "sin
+        # preset" y deja los tres ajustes en `None`, que son exactamente los
+        # defaults de `render.renderizar` (zoom suave, subtítulos con
+        # fuente del sistema sin resaltar, sin textura — sin cambios de
+        # comportamiento respecto de antes de estos changes).
         ajustes_de_movimiento: AjustesDeMovimiento | None = None
+        ajustes_de_subtitulos: AjustesDeSubtitulos | None = None
+        ajustes_de_textura: AjustesDeTextura | None = None
         if proyecto.preset_id is not None:
             preset = obtener_preset(proyecto.preset_id)
-            ajustes_de_movimiento = aplicar_preset_a_ajustes_de_render(preset).movimiento
+            ajustes_del_preset = aplicar_preset_a_ajustes_de_render(preset)
+            ajustes_de_movimiento = ajustes_del_preset.movimiento
+            ajustes_de_subtitulos = ajustes_del_preset.subtitulos
+            ajustes_de_textura = ajustes_del_preset.textura
 
         trabajo.actualizar(porcentaje=2.0, mensaje="Emparejando imágenes...")
         emparejamiento = emparejar_por_numero(
@@ -396,6 +403,8 @@ def ejecutar_render_en_hilo(
             avisar_progreso=_avisar_progreso,
             cancelar=trabajo.cancelar,
             ajustes_de_movimiento=ajustes_de_movimiento,
+            ajustes_de_subtitulos=ajustes_de_subtitulos,
+            ajustes_de_textura=ajustes_de_textura,
         )
 
         trabajo.marcar_completado(destino)
