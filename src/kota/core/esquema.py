@@ -1,4 +1,4 @@
-"""Esquema versionado de proyecto (v1) y mecanismo de migración registrada.
+"""Esquema versionado de proyecto (v2) y mecanismo de migración registrada.
 
 Decisión de diseño (change ``core-proyecto-y-esquema``, D3-D6 en la propuesta)
 --------------------------------------------------------------------------------
@@ -30,6 +30,36 @@ expresar una migración en términos de él se rompería en cuanto el modelo
 volviera a cambiar. ``migrar()`` acepta un registro y una versión objetivo
 inyectables para que los tests ejerciten el mecanismo real sin mutar el
 registro global del proceso.
+
+Qué agrega v2 (change ``core-guion-y-escenas``, D10 en la propuesta)
+--------------------------------------------------------------------------------
+Cuatro campos de dominio, **todos con default**, más el modelo :class:`Escena`:
+
+- ``guion: str = ""`` — el texto original, crudo, con títulos, negritas e
+  indicaciones. Es la fuente de verdad: las escenas son derivadas y se
+  pueden recalcular, pero el guion no se puede reconstruir desde las
+  escenas (la limpieza es destructiva).
+- ``segundos_por_imagen: float = 3.0`` — ``0 < x <= 60``. Se persiste porque
+  es lo que hace comparables dos divisiones: re-dividir con otro valor da
+  otra cantidad de escenas.
+- ``escenas: list[Escena] = []`` — numeradas ``1..n``, consecutivas y sin
+  huecos (invariante de modelo, ``escenas_mal_numeradas``). Un hueco o un
+  desorden rompería en silencio el emparejamiento por número con las
+  imágenes, así que se rechaza en el borde del modelo y no más adentro.
+- ``pedido_generado_en: datetime | None = None`` — marca de "división
+  congelada": con el pedido de prompts ya generado, re-dividir distinto
+  desalinea las imágenes que el usuario ya bajó.
+
+Que todos los campos tengan default es lo que permite que
+:mod:`kota.core.proyecto` no cambie ni una línea: ``crear()`` sigue
+construyendo un ``Proyecto`` válido sin mencionarlos y ``cargar()`` ya
+migra con backup.
+
+Gotcha: :data:`SEGUNDOS_POR_IMAGEN_POR_DEFECTO` vive **acá** y no en
+:mod:`kota.core.guion`, que es donde está el resto de las constantes de la
+heurística de división. El motivo es un ciclo de imports: ``guion.py``
+necesita :class:`Escena` de este módulo, así que si el default del campo
+viviera en ``guion.py``, ``esquema.py`` tendría que importarlo de vuelta.
 """
 
 from __future__ import annotations
@@ -38,11 +68,21 @@ import re
 from collections.abc import Callable
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+SEGUNDOS_POR_IMAGEN_POR_DEFECTO = 3.0
+"""Segundos de narración que cubre cada imagen (y por lo tanto cada escena).
+
+Vive en este módulo, y no junto al resto de las constantes de la heurística
+en :mod:`kota.core.guion`, para no crear un ciclo de imports (ver el
+docstring de módulo).
+"""
+
+_MAXIMO_SEGUNDOS_POR_IMAGEN = 60.0
 
 _PATRON_ID = re.compile(r"[0-9a-f]{8}")
 
@@ -97,12 +137,81 @@ def _validar_nombre(nombre: object) -> str:
     return nombre
 
 
-class Proyecto(BaseModel):
-    """Esquema v1 del proyecto: el esqueleto mínimo (D4 en la propuesta).
+def _validar_numero_de_escena(valor: object) -> int:
+    """Valida que ``valor`` sea un entero mayor o igual a 1."""
+    if isinstance(valor, bool) or not isinstance(valor, int) or valor < 1:
+        raise ErrorDeUsuario(
+            "El número de escena tiene que ser 1 o mayor.",
+            codigo="numero_de_escena_invalido",
+        )
+    return valor
 
-    v1 no asume que es la forma final — asume que hay migración. Campos de
-    dominio (``guion``, ``escenas``, ``imagenes``, ...) llegan en changes
-    posteriores como ``schema_version`` 2 en adelante.
+
+def _validar_texto_de_escena(valor: object) -> str:
+    """Valida que ``valor`` sea un texto no vacío después de ``strip()``."""
+    if not isinstance(valor, str) or not valor.strip():
+        raise ErrorDeUsuario(
+            "El texto de una escena no puede estar vacío.",
+            codigo="texto_de_escena_invalido",
+        )
+    return valor
+
+
+def _validar_segundos_por_imagen(valor: object) -> float:
+    """Valida que ``valor`` sea un número en ``(0, 60]``."""
+    if isinstance(valor, bool) or not isinstance(valor, int | float):
+        raise ErrorDeUsuario(
+            "Los segundos por imagen tienen que ser un número mayor que 0 y hasta 60.",
+            codigo="segundos_por_imagen_invalido",
+        )
+    numero = float(valor)
+    if not 0 < numero <= _MAXIMO_SEGUNDOS_POR_IMAGEN:
+        raise ErrorDeUsuario(
+            "Los segundos por imagen tienen que ser un número mayor que 0 y hasta 60.",
+            codigo="segundos_por_imagen_invalido",
+        )
+    return numero
+
+
+class Escena(BaseModel):
+    """Una escena: un trozo de narración con su número y su capítulo opcional.
+
+    El ``numero`` es la identidad de la escena y el contrato con todo lo que
+    viene después: es el número que el pedido de prompts usa para numerar
+    las líneas, el que el usuario deja en el nombre del archivo de imagen, y
+    el que amarra imagen y narración sin depender de la posición en la lista.
+
+    ``capitulo`` solo está seteado en la **primera** escena de cada capítulo
+    (el texto de un título ``#`` del guion); en las demás es ``None``. Tener
+    el título en la escena donde arranca el capítulo, y no en una lista
+    aparte, deja una sola fuente de verdad que no se puede desincronizar al
+    re-dividir el guion.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    numero: int
+    texto: str
+    capitulo: str | None = None
+
+    @field_validator("numero", mode="before")
+    @classmethod
+    def _validar_campo_numero(cls, valor: object) -> int:
+        return _validar_numero_de_escena(valor)
+
+    @field_validator("texto", mode="before")
+    @classmethod
+    def _validar_campo_texto(cls, valor: object) -> str:
+        return _validar_texto_de_escena(valor)
+
+
+class Proyecto(BaseModel):
+    """Esquema v2 del proyecto: el esqueleto de v1 más guion y escenas.
+
+    v2 no asume que es la forma final — asume que hay migración. Los campos
+    de v1 (``schema_version``, ``id``, ``nombre``, ``creado``) no cambian;
+    los cuatro campos nuevos tienen default, así que un proyecto recién
+    creado es válido sin mencionarlos.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -111,6 +220,10 @@ class Proyecto(BaseModel):
     id: str
     nombre: str
     creado: datetime
+    guion: str = ""
+    segundos_por_imagen: float = SEGUNDOS_POR_IMAGEN_POR_DEFECTO
+    escenas: list[Escena] = Field(default_factory=list)
+    pedido_generado_en: datetime | None = None
 
     @field_validator("id", mode="before")
     @classmethod
@@ -121,6 +234,27 @@ class Proyecto(BaseModel):
     @classmethod
     def _validar_campo_nombre(cls, valor: object) -> str:
         return _validar_nombre(valor)
+
+    @field_validator("segundos_por_imagen", mode="before")
+    @classmethod
+    def _validar_campo_segundos_por_imagen(cls, valor: object) -> float:
+        return _validar_segundos_por_imagen(valor)
+
+    @model_validator(mode="after")
+    def _validar_numeracion_de_escenas(self) -> Proyecto:
+        """Exige que los números de escena sean exactamente ``[1, 2, …, n]``.
+
+        Un hueco o un desorden rompe en silencio el emparejamiento por
+        número con las imágenes, así que se rechaza en el borde del modelo
+        (acá) y no a mitad de un render.
+        """
+        numeros = [escena.numero for escena in self.escenas]
+        if numeros != list(range(1, len(numeros) + 1)):
+            raise ErrorDeUsuario(
+                "Las escenas tienen que estar numeradas de 1 en adelante, sin huecos ni repetidas.",
+                codigo="escenas_mal_numeradas",
+            )
+        return self
 
 
 def migrar(
@@ -182,3 +316,21 @@ def migrar(
         version_actual = nueva_version
 
     return resultado
+
+
+@registrar_migracion(desde=1)
+def _migrar_v1_a_v2(datos: dict) -> dict:
+    """Migra un proyecto v1 a v2: los cuatro campos nuevos en su default.
+
+    Un proyecto v1 no tiene guion todavía (v1 era solo el esqueleto), así
+    que no hay nada que transformar: se agregan los campos de v2 vacíos y se
+    sube la versión. Es la migración más aburrida posible, y eso es
+    exactamente lo que se quería probar del mecanismo.
+    """
+    migrado = dict(datos)
+    migrado["schema_version"] = 2
+    migrado["guion"] = ""
+    migrado["segundos_por_imagen"] = SEGUNDOS_POR_IMAGEN_POR_DEFECTO
+    migrado["escenas"] = []
+    migrado["pedido_generado_en"] = None
+    return migrado

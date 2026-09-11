@@ -1,14 +1,33 @@
-"""Tests de `kota.core.esquema`: modelo `Proyecto`, validación de id y migración."""
+"""Tests de `kota.core.esquema`: modelos `Proyecto`/`Escena`, id y migración."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
 from kota.core import esquema
 from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
-from kota.core.esquema import SCHEMA_VERSION, Proyecto, migrar, validar_id
+from kota.core.esquema import (
+    SCHEMA_VERSION,
+    SEGUNDOS_POR_IMAGEN_POR_DEFECTO,
+    Escena,
+    Proyecto,
+    migrar,
+    validar_id,
+)
+
+
+def _proyecto(**extra: Any) -> Proyecto:
+    """Construye un `Proyecto` válido, con los campos que el test no le importan fijos."""
+    return Proyecto(
+        schema_version=SCHEMA_VERSION,
+        id="a1b2c3d4",
+        nombre="Mi video",
+        creado=datetime.now(UTC),
+        **extra,
+    )
 
 
 def test_proyecto_valido_se_construye() -> None:
@@ -177,3 +196,137 @@ def test_migrar_migracion_que_no_avanza_version_levanta_error_de_sistema() -> No
         migrar(datos, migraciones=registro, version_objetivo=1)
 
     assert excepcion.value.codigo == "migracion_sin_avance"
+
+
+# --- v2: modelo `Escena` -----------------------------------------------------
+
+
+def test_escena_valida_se_construye() -> None:
+    escena = Escena(numero=1, texto="Hoy vamos a ver tres trucos.")
+
+    assert escena.numero == 1
+    assert escena.texto == "Hoy vamos a ver tres trucos."
+    assert escena.capitulo is None
+
+
+def test_escena_conserva_el_capitulo_cuando_se_pasa() -> None:
+    escena = Escena(numero=1, texto="Arranca el video.", capitulo="Introducción")
+
+    assert escena.capitulo == "Introducción"
+
+
+@pytest.mark.parametrize("numero_invalido", [0, -1, -10, None, "1", 1.5, True])
+def test_escena_con_numero_invalido_levanta_error_de_usuario(numero_invalido: object) -> None:
+    with pytest.raises(ErrorDeUsuario) as excepcion:
+        Escena(numero=numero_invalido, texto="Texto válido.")
+
+    assert excepcion.value.codigo == "numero_de_escena_invalido"
+
+
+@pytest.mark.parametrize("texto_invalido", ["", "   ", "\n\t ", None, 7])
+def test_escena_con_texto_invalido_levanta_error_de_usuario(texto_invalido: object) -> None:
+    with pytest.raises(ErrorDeUsuario) as excepcion:
+        Escena(numero=1, texto=texto_invalido)
+
+    assert excepcion.value.codigo == "texto_de_escena_invalido"
+
+
+def test_escena_rechaza_campo_desconocido() -> None:
+    with pytest.raises(Exception, match="duracion|extra"):
+        Escena(numero=1, texto="Texto válido.", duracion=3.0)
+
+
+# --- v2: campos nuevos de `Proyecto` -----------------------------------------
+
+
+def test_proyecto_v2_con_escenas_validas_se_construye() -> None:
+    proyecto = _proyecto(
+        guion="# Introducción\nHoy vamos a ver tres trucos.",
+        segundos_por_imagen=4.0,
+        escenas=[
+            Escena(numero=1, texto="Hoy vamos a ver tres trucos.", capitulo="Introducción"),
+            Escena(numero=2, texto="El primero es el más simple."),
+        ],
+    )
+
+    assert [escena.numero for escena in proyecto.escenas] == [1, 2]
+    assert proyecto.escenas[0].capitulo == "Introducción"
+    assert proyecto.segundos_por_imagen == 4.0
+    assert proyecto.pedido_generado_en is None
+
+
+@pytest.mark.parametrize("numeros", [[1, 3], [2], [1, 1], [2, 1], [1, 2, 4]])
+def test_proyecto_con_escenas_mal_numeradas_levanta_error_de_usuario(numeros: list[int]) -> None:
+    """Hueco, arranque en 2, repetidas y desordenadas: todas rechazadas en el borde."""
+    escenas = [{"numero": numero, "texto": f"Escena {numero}."} for numero in numeros]
+
+    with pytest.raises(ErrorDeUsuario) as excepcion:
+        _proyecto(escenas=escenas)
+
+    assert excepcion.value.codigo == "escenas_mal_numeradas"
+
+
+@pytest.mark.parametrize("valor_invalido", [0, -1, -0.5, 61, 1000, None, "3.0"])
+def test_proyecto_con_segundos_por_imagen_invalido_levanta_error_de_usuario(
+    valor_invalido: object,
+) -> None:
+    with pytest.raises(ErrorDeUsuario) as excepcion:
+        _proyecto(segundos_por_imagen=valor_invalido)
+
+    assert excepcion.value.codigo == "segundos_por_imagen_invalido"
+
+
+@pytest.mark.parametrize("valor_valido", [0.5, 3.0, 3, 60, 60.0])
+def test_proyecto_acepta_segundos_por_imagen_en_rango(valor_valido: float) -> None:
+    proyecto = _proyecto(segundos_por_imagen=valor_valido)
+
+    assert proyecto.segundos_por_imagen == float(valor_valido)
+
+
+def test_proyecto_solo_con_campos_de_v1_obtiene_los_defaults_de_v2() -> None:
+    """Es exactamente lo que hace `proyecto.crear()`, que no se toca en este change."""
+    proyecto = _proyecto()
+
+    assert proyecto.guion == ""
+    assert proyecto.escenas == []
+    assert proyecto.segundos_por_imagen == SEGUNDOS_POR_IMAGEN_POR_DEFECTO
+    assert proyecto.pedido_generado_en is None
+
+
+# --- v2: migración 1 -> 2 ----------------------------------------------------
+
+
+def test_schema_version_es_2() -> None:
+    assert SCHEMA_VERSION == 2
+
+
+def test_migracion_1_a_2_esta_registrada_en_el_registro_global() -> None:
+    assert 1 in esquema._MIGRACIONES
+
+
+def test_migrar_fixture_v1_da_v2_con_los_cuatro_defaults(proyecto_v1_datos: dict) -> None:
+    migrado = migrar(proyecto_v1_datos)
+
+    assert migrado["schema_version"] == 2
+    assert migrado["guion"] == ""
+    assert migrado["escenas"] == []
+    assert migrado["segundos_por_imagen"] == SEGUNDOS_POR_IMAGEN_POR_DEFECTO
+    assert migrado["pedido_generado_en"] is None
+
+
+def test_migrar_fixture_v1_no_toca_los_campos_de_v1(proyecto_v1_datos: dict) -> None:
+    original = dict(proyecto_v1_datos)
+
+    migrado = migrar(proyecto_v1_datos)
+
+    for campo in ("id", "nombre", "creado"):
+        assert migrado[campo] == original[campo]
+    assert proyecto_v1_datos == original  # no muta la entrada
+
+
+def test_proyecto_construido_desde_el_fixture_migrado_es_valido(proyecto_v1_datos: dict) -> None:
+    proyecto = Proyecto(**migrar(proyecto_v1_datos))
+
+    assert proyecto.schema_version == 2
+    assert proyecto.id == "a1b2c3d4"
+    assert proyecto.escenas == []

@@ -9,7 +9,7 @@ import pytest
 
 from kota.core import esquema, proyecto
 from kota.core.errores import ErrorDeUsuario
-from kota.core.esquema import SCHEMA_VERSION
+from kota.core.esquema import SCHEMA_VERSION, SEGUNDOS_POR_IMAGEN_POR_DEFECTO
 from kota.core.rutas import carpeta_de_proyectos
 
 
@@ -159,3 +159,33 @@ def test_cargar_no_sobreescribe_un_backup_ya_existente(
     proyecto.cargar("a1b2c3d4")
 
     assert backup.read_text(encoding="utf-8") == "contenido-original-preservado"
+
+
+def test_cargar_proyecto_v1_real_migra_a_v2_con_backup_y_reescribe_el_json(
+    kota_datos_tmp: Path, proyecto_v1_json: str
+) -> None:
+    """Requisito 8: un `proyecto.json` v1 real en disco se carga como v2.
+
+    La migración `1 -> 2` es la primera migración real del mecanismo que
+    construyó `core-proyecto-y-esquema`, y no necesitó ni una línea en
+    `kota.core.proyecto`: todos los campos de v2 tienen default.
+    """
+    carpeta = carpeta_de_proyectos() / "a1b2c3d4"
+    carpeta.mkdir(parents=True)
+    (carpeta / "proyecto.json").write_text(proyecto_v1_json, encoding="utf-8")
+
+    cargado = proyecto.cargar("a1b2c3d4")
+
+    assert cargado.schema_version == SCHEMA_VERSION == 2
+    assert cargado.guion == ""
+    assert cargado.escenas == []
+    assert cargado.segundos_por_imagen == SEGUNDOS_POR_IMAGEN_POR_DEFECTO
+    assert cargado.pedido_generado_en is None
+    assert cargado.nombre == "Proyecto viejo de la v1"
+
+    backup = carpeta / "proyecto.v1.bak"
+    assert backup.read_text(encoding="utf-8") == proyecto_v1_json
+
+    datos_en_disco = json.loads((carpeta / "proyecto.json").read_text(encoding="utf-8"))
+    assert datos_en_disco["schema_version"] == 2
+    assert datos_en_disco["escenas"] == []
