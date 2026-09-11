@@ -13,7 +13,12 @@ import pytest
 
 from kota.core.errores import ErrorDeUsuario
 from kota.core.esquema import Escena
-from kota.core.render import ZOOM_INCREMENTO_POR_CUADRO, ZOOM_MAXIMO
+from kota.core.render import (
+    MODO_POP_Y_ZOOM,
+    MODO_ZOOM_SUAVE,
+    ZOOM_INCREMENTO_POR_CUADRO,
+    ZOOM_MAXIMO,
+)
 from kota.estilos.catalogo import (
     ID_DOODLE_AMARILLO,
     ID_STICKMAN_DOODLE,
@@ -24,7 +29,7 @@ from kota.estilos.interprete import (
     aplicar_preset_a_ajustes_de_render,
     texto_del_pedido_con_preset,
 )
-from kota.estilos.preset import Preset
+from kota.estilos.preset import ConfiguracionDeMovimiento, Preset
 
 # --- Catálogo -----------------------------------------------------------------
 
@@ -51,6 +56,16 @@ def test_doodle_amarillo_tiene_estilo_de_imagen_y_ritmo_en_3_5() -> None:
     assert 3.0 <= preset.segundos_por_imagen <= 5.0
 
 
+def test_los_dos_presets_doodle_tienen_pop_y_zoom_con_todo_activado() -> None:
+    """Change `doodle-movimiento`: los presets del catálogo usan el modo nuevo."""
+    for preset in listar_presets():
+        assert preset.movimiento is not None
+        assert preset.movimiento.modo == MODO_POP_Y_ZOOM
+        assert preset.movimiento.pop_activado is True
+        assert preset.movimiento.cadencia_a_dos is True
+        assert preset.movimiento.sacudida_en_enfasis is True
+
+
 def test_obtener_preset_inexistente_levanta_error_de_usuario() -> None:
     with pytest.raises(ErrorDeUsuario) as excinfo:
         obtener_preset("no-existe")
@@ -67,7 +82,7 @@ def test_preset_serializa_y_deserializa_sin_perder_datos() -> None:
         nombre="De prueba",
         estilo_de_imagen="flat cartoon",
         segundos_por_imagen=2.5,
-        movimiento={"tipo": "zoom_suave", "zoom_maximo": 1.3},
+        movimiento=ConfiguracionDeMovimiento(modo=MODO_ZOOM_SUAVE, zoom_maximo=1.3),
         semilla_base=7,
     )
 
@@ -117,8 +132,12 @@ def test_preset_sin_movimiento_reproduce_las_constantes_actuales_de_render() -> 
 
     ajustes = aplicar_preset_a_ajustes_de_render(preset)
 
-    assert ajustes.zoom_incremento_por_cuadro == ZOOM_INCREMENTO_POR_CUADRO
-    assert ajustes.zoom_maximo == ZOOM_MAXIMO
+    assert ajustes.movimiento.modo == MODO_ZOOM_SUAVE
+    assert ajustes.movimiento.zoom_incremento_por_cuadro == ZOOM_INCREMENTO_POR_CUADRO
+    assert ajustes.movimiento.zoom_maximo == ZOOM_MAXIMO
+    assert ajustes.movimiento.pop_activado is False
+    assert ajustes.movimiento.cadencia_a_dos is False
+    assert ajustes.movimiento.sacudida_en_enfasis is False
     assert ajustes.segundos_por_imagen == 3.0
 
 
@@ -128,25 +147,41 @@ def test_preset_con_movimiento_personalizado_sobreescribe_el_zoom() -> None:
         nombre="Zoom fuerte",
         estilo_de_imagen="flat cartoon",
         segundos_por_imagen=3.0,
-        movimiento={"tipo": "zoom_suave", "zoom_maximo": 1.3, "incremento_por_cuadro": 0.002},
+        movimiento=ConfiguracionDeMovimiento(
+            modo=MODO_ZOOM_SUAVE, zoom_maximo=1.3, incremento_por_cuadro=0.002
+        ),
     )
 
     ajustes = aplicar_preset_a_ajustes_de_render(preset)
 
-    assert ajustes.zoom_maximo == 1.3
-    assert ajustes.zoom_incremento_por_cuadro == 0.002
+    assert ajustes.movimiento.zoom_maximo == 1.3
+    assert ajustes.movimiento.zoom_incremento_por_cuadro == 0.002
 
 
-def test_preset_con_tipo_de_movimiento_no_soportado_levanta_error_de_usuario() -> None:
+def test_preset_con_doodle_activado_pasa_los_tres_flags() -> None:
     preset = Preset(
-        id="futuro",
-        nombre="Futuro",
+        id="doodle",
+        nombre="Doodle",
         estilo_de_imagen="flat cartoon",
         segundos_por_imagen=3.0,
-        movimiento={"tipo": "sacudida"},
+        movimiento=ConfiguracionDeMovimiento(
+            modo=MODO_POP_Y_ZOOM,
+            pop_activado=True,
+            cadencia_a_dos=True,
+            sacudida_en_enfasis=True,
+        ),
     )
 
+    ajustes = aplicar_preset_a_ajustes_de_render(preset)
+
+    assert ajustes.movimiento.modo == MODO_POP_Y_ZOOM
+    assert ajustes.movimiento.pop_activado is True
+    assert ajustes.movimiento.cadencia_a_dos is True
+    assert ajustes.movimiento.sacudida_en_enfasis is True
+
+
+def test_configuracion_de_movimiento_con_modo_no_soportado_levanta_error_de_usuario() -> None:
     with pytest.raises(ErrorDeUsuario) as excinfo:
-        aplicar_preset_a_ajustes_de_render(preset)
+        ConfiguracionDeMovimiento(modo="sacudida")  # type: ignore[arg-type]
 
     assert excinfo.value.codigo == "tipo_de_movimiento_no_soportado"

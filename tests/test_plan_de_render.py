@@ -19,6 +19,7 @@ from kota.core.plan_de_render import (
     FPS_POR_DEFECTO,
     PAUSA_ENTRE_ESCENAS_POR_DEFECTO,
     SALTO_QUE_CORTA_SUBTITULO,
+    _es_de_enfasis,
     construir_plan_de_render,
     construir_plan_de_subtitulos,
     construir_plan_de_tomas,
@@ -248,3 +249,29 @@ def test_un_proyecto_sin_escenas_da_un_plan_vacio_que_conserva_los_parametros() 
     assert plan.subtitulos == []
     assert plan.duracion_total == 0.0
     assert (plan.fps, plan.pausa, plan.semilla) == (24, 0.5, 7)
+
+
+# --- Detección de énfasis (change `doodle-movimiento`) ------------------------
+
+
+@pytest.mark.parametrize(
+    ("texto", "esperado"),
+    [
+        ("¡Cuidado!", True),
+        ("100 años", True),
+        ("un día normal", False),
+    ],
+)
+def test_es_de_enfasis_detecta_exclamacion_o_cifra(texto: str, esperado: bool) -> None:
+    assert _es_de_enfasis(texto) is esperado
+
+
+def test_construir_plan_de_tomas_marca_es_de_enfasis_por_escena() -> None:
+    escenas = [
+        Escena(numero=1, texto="¡Cuidado!"),
+        Escena(numero=2, texto="un día normal"),
+    ]
+
+    tomas = construir_plan_de_tomas(escenas, [1.0, 1.0], imagenes=_imagenes(2))
+
+    assert [toma.es_de_enfasis for toma in tomas] == [True, False]

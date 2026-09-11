@@ -5,38 +5,40 @@ Qué hace y qué no hace este módulo
 --------------------------------------------------------------------------------
 "El motor es un intérprete de presets" (``PLAN.md``, 2.A). Acá vive esa
 lectura: dado un :class:`Preset`, produce los valores concretos —hoy,
-solo los de movimiento (zoom) y ritmo— sin que :mod:`kota.core.render` ni
-:mod:`kota.core.guion` tengan que saber qué es un preset. No interpreta
-``subtitulos``, ``sonidos``, ``transiciones`` ni ``boil`` todavía porque esos
-campos son placeholders sin efecto (ver el docstring de
-:mod:`kota.estilos.preset`): agregar su interpretación es una función más acá
-cuando el change correspondiente los implemente, no un rediseño de esta.
+solo los de movimiento (zoom/pop/cadencia/sacudida) y ritmo— sin que
+:mod:`kota.core.render` ni :mod:`kota.core.guion` tengan que saber qué es un
+preset. No interpreta ``subtitulos``, ``sonidos``, ``transiciones`` ni
+``boil`` todavía porque esos campos son placeholders sin efecto (ver el
+docstring de :mod:`kota.estilos.preset`): agregar su interpretación es una
+función más acá cuando el change correspondiente los implemente, no un
+rediseño de esta.
 
-Decisión: ``render.py`` y ``guion.py`` **no** se migraron a leer un preset en
-este change
+``render.py`` migrado (change ``doodle-movimiento``)
 --------------------------------------------------------------------------------
-El change pide, como mínimo, definir la *forma* del preset y el intérprete —
-conectar ``core-plan-de-render``/``core-ejecutor-ffmpeg`` con un preset real es
-tarea explícita de ``doodle-movimiento`` (el próximo change de Fase 3, que
-además agrega los modos de movimiento nuevos: pop con rebote, sacudida,
-cadencia a dos). Wire-earlo ahora significaría tocar la firma de
-:func:`~kota.core.render.renderizar_toma` y
-:func:`~kota.core.render.renderizar` (que hoy leen
-``ZOOM_INCREMENTO_POR_CUADRO``/``ZOOM_MAXIMO`` como constantes de módulo, no
-como parámetros) sin ganar nada usable todavía —seguiría existiendo un solo
-modo de movimiento, "zoom_suave"—, y volver a tocar esas firmas en
-``doodle-movimiento`` para agregar los modos nuevos. Mejor una migración de
-``render.py`` cuando ya se sabe la forma completa que necesita (varios modos
-de movimiento), no dos migraciones parciales. :func:`aplicar_preset_a_ajustes_de_render`
-ya deja listos los valores que esa migración va a necesitar, así que el costo
-de "no migrar ahora" es bajo.
+``estilos-como-presets`` dejó ``render.py`` sin tocar a propósito, hasta saber
+la forma completa de "movimiento" (ver el historial de este docstring en ese
+change). Ahora que se sabe, :func:`aplicar_preset_a_ajustes_de_render`
+devuelve un :class:`AjustesDeRender` cuyo :attr:`AjustesDeRender.movimiento` es
+directamente un :class:`~kota.core.render.AjustesDeMovimiento` — el tipo que
+ya acepta :func:`~kota.core.render.renderizar_toma`/
+:func:`~kota.core.render.renderizar` —, así que conectar un preset al render
+real es tan simple como
+``render.renderizar(..., ajustes_de_movimiento=ajustes.movimiento)``.
+
+Alcance de **este** change: solo el puente ``Preset -> AjustesDeMovimiento``.
+Elegir qué preset usa cada proyecto (una entrada en la UI, un campo nuevo y
+su migración en :class:`~kota.core.esquema.Proyecto`) sigue sin existir —eso
+es scope de un change de wiring de producto, no de la mecánica de FFmpeg que
+pide este change— así que ``cli.py``/``kota.api`` todavía llaman a
+``renderizar()`` sin pasar ``ajustes_de_movimiento`` (siguen con "zoom
+suave", sin cambios de comportamiento para ellos).
 
 ``AjustesDeRender`` es un ``dataclass`` y no un ``dict`` (mismo criterio que
 :mod:`kota.core.plan_de_render`, ver su docstring "Por qué ``dataclass`` y no
 Pydantic"): es 100% derivado de un ``Preset`` ya validado, así que no hay
 nada más que validar acá, y un ``dataclass`` le da atributos con nombre
-(``ajustes.zoom_maximo``) en vez de claves de ``dict`` sin verificar en el
-punto de uso.
+(``ajustes.movimiento.zoom_maximo``) en vez de claves de ``dict`` sin
+verificar en el punto de uso.
 """
 
 from __future__ import annotations
@@ -44,34 +46,26 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from kota.core.errores import ErrorDeUsuario
 from kota.core.esquema import Escena
 from kota.core.pedido import FORMATO_POR_DEFECTO, texto_del_pedido
-from kota.core.render import ZOOM_INCREMENTO_POR_CUADRO, ZOOM_MAXIMO
+from kota.core.render import ZOOM_INCREMENTO_POR_CUADRO, ZOOM_MAXIMO, AjustesDeMovimiento
 from kota.estilos.preset import Preset
-
-TIPO_DE_MOVIMIENTO_ZOOM_SUAVE = "zoom_suave"
-"""Único ``movimiento["tipo"]`` soportado hoy: el mismo modo fijo que ya
-implementa :mod:`kota.core.render`. Los modos nuevos (pop, sacudida, cadencia
-a dos) son de ``doodle-movimiento``."""
 
 
 @dataclass(frozen=True)
 class AjustesDeRender:
     """Parámetros concretos de un preset, listos para pasarle a
-    ``guion.py``/``render.py`` cuando ese wiring exista (ver el docstring del
-    módulo).
+    ``guion.py``/``render.py`` (ver el docstring del módulo).
 
     Atributos:
         segundos_por_imagen: Ver :attr:`Preset.segundos_por_imagen`.
-        zoom_incremento_por_cuadro: Equivalente a
-            :data:`kota.core.render.ZOOM_INCREMENTO_POR_CUADRO`.
-        zoom_maximo: Equivalente a :data:`kota.core.render.ZOOM_MAXIMO`.
+        movimiento: Listo para pasarle a
+            :func:`kota.core.render.renderizar` como
+            ``ajustes_de_movimiento``.
     """
 
     segundos_por_imagen: float
-    zoom_incremento_por_cuadro: float
-    zoom_maximo: float
+    movimiento: AjustesDeMovimiento
 
 
 def aplicar_preset_a_ajustes_de_render(preset: Preset) -> AjustesDeRender:
@@ -80,34 +74,38 @@ def aplicar_preset_a_ajustes_de_render(preset: Preset) -> AjustesDeRender:
     ``preset.movimiento is None`` (el default no-op) produce exactamente las
     constantes actuales de :mod:`kota.core.render`
     (:data:`~kota.core.render.ZOOM_INCREMENTO_POR_CUADRO`,
-    :data:`~kota.core.render.ZOOM_MAXIMO`): es la garantía de que un preset
-    "vacío" no cambia el render de hoy. Un ``movimiento`` con
-    ``{"tipo": "zoom_suave"}`` puede además sobreescribir
-    ``incremento_por_cuadro`` y/o ``zoom_maximo`` puntualmente; las claves
-    ausentes también caen en la constante de :mod:`kota.core.render`.
+    :data:`~kota.core.render.ZOOM_MAXIMO`, modo
+    :data:`~kota.core.render.MODO_ZOOM_SUAVE`, los tres flags de doodle en
+    ``False``): es la garantía de que un preset "vacío" no cambia el render de
+    hoy. Con un :class:`~kota.estilos.preset.ConfiguracionDeMovimiento` real,
+    ``zoom_maximo``/``incremento_por_cuadro`` (si están, son overrides
+    puntuales; ``None`` cae en la constante de :mod:`kota.core.render`) y los
+    tres flags de doodle (``pop_activado``, ``cadencia_a_dos``,
+    ``sacudida_en_enfasis``) pasan directo.
 
-    Levanta:
-        ErrorDeUsuario: con ``codigo="tipo_de_movimiento_no_soportado"`` si
-            ``preset.movimiento["tipo"]`` no es
-            :data:`TIPO_DE_MOVIMIENTO_ZOOM_SUAVE`. Los modos nuevos llegan
-            con ``doodle-movimiento``.
+    No valida ``modo``: :class:`~kota.estilos.preset.ConfiguracionDeMovimiento`
+    ya lo hace al construirse (``ErrorDeUsuario`` con
+    ``codigo="tipo_de_movimiento_no_soportado"``), así que si esta función
+    recibe un ``preset`` ya es porque su ``movimiento`` es válido.
     """
-    movimiento = preset.movimiento or {}
-    tipo = movimiento.get("tipo", TIPO_DE_MOVIMIENTO_ZOOM_SUAVE)
-    if tipo != TIPO_DE_MOVIMIENTO_ZOOM_SUAVE:
-        raise ErrorDeUsuario(
-            f"El preset «{preset.id}» pide un movimiento de tipo «{tipo}», que "
-            "todavía no está soportado (por ahora solo existe «zoom_suave»).",
-            codigo="tipo_de_movimiento_no_soportado",
+    config = preset.movimiento
+    if config is None:
+        movimiento = AjustesDeMovimiento()
+    else:
+        movimiento = AjustesDeMovimiento(
+            modo=config.modo,
+            zoom_incremento_por_cuadro=(
+                config.incremento_por_cuadro
+                if config.incremento_por_cuadro is not None
+                else ZOOM_INCREMENTO_POR_CUADRO
+            ),
+            zoom_maximo=config.zoom_maximo if config.zoom_maximo is not None else ZOOM_MAXIMO,
+            pop_activado=config.pop_activado,
+            cadencia_a_dos=config.cadencia_a_dos,
+            sacudida_en_enfasis=config.sacudida_en_enfasis,
         )
 
-    return AjustesDeRender(
-        segundos_por_imagen=preset.segundos_por_imagen,
-        zoom_incremento_por_cuadro=movimiento.get(
-            "incremento_por_cuadro", ZOOM_INCREMENTO_POR_CUADRO
-        ),
-        zoom_maximo=movimiento.get("zoom_maximo", ZOOM_MAXIMO),
-    )
+    return AjustesDeRender(segundos_por_imagen=preset.segundos_por_imagen, movimiento=movimiento)
 
 
 def texto_del_pedido_con_preset(

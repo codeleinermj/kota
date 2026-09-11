@@ -22,31 +22,41 @@ un preset sin tocar Python, ``Preset`` ya es un ``BaseModel`` y
 cambiar el formato interno. Se difiere a propósito (Fase 4 de ``PLAN.md``
 apunta a "un preset nuevo creado sin tocar código Python").
 
-Campos "placeholder" (``movimiento``, ``subtitulos``, ``sonidos``,
-``transiciones``, ``boil``)
+Campos "placeholder" (``subtitulos``, ``sonidos``, ``transiciones``, ``boil``)
 --------------------------------------------------------------------------------
 Este change define la **forma** del preset, no todos sus efectos: los changes
-siguientes (``doodle-movimiento``, ``doodle-textura-y-subtitulos``, sonidos,
-transiciones) todavía no existen. Para que agregar cada uno sea barato — y
-para no inventar hoy un esquema que va a cambiar en cada uno de esos changes —
-estos campos son ``dict | None`` sin validar su forma interna acá: quien
-conoce (y valida) las claves de cada uno es
-:mod:`kota.estilos.interprete`, que crece un campo a la vez a medida que cada
-efecto se implementa. ``None`` (el default de todos) es el "no-op" que hace
-que un preset sin ninguno de estos campos produzca exactamente el
-comportamiento actual del motor.
+siguientes (``doodle-textura-y-subtitulos``, sonidos, transiciones) todavía no
+existen. Para que agregar cada uno sea barato — y para no inventar hoy un
+esquema que va a cambiar en cada uno de esos changes — estos campos son
+``dict | None`` sin validar su forma interna acá: quien conoce (y valida) las
+claves de cada uno es :mod:`kota.estilos.interprete`, que crece un campo a la
+vez a medida que cada efecto se implementa. ``None`` (el default de todos) es
+el "no-op" que hace que un preset sin ninguno de estos campos produzca
+exactamente el comportamiento actual del motor.
 
-Único campo con efecto real hoy: ``movimiento``, y solo con
-``{"tipo": "zoom_suave"}`` (el único modo que existe, ver
-:mod:`kota.core.render`); cualquier otro ``tipo`` lo rechaza el intérprete,
-no este modelo.
+``movimiento`` ya no es un placeholder (change ``doodle-movimiento``)
+--------------------------------------------------------------------------------
+``estilos-como-presets`` dejó ``movimiento: dict | None`` sin validar, a la
+espera de que ``doodle-movimiento`` supiera su forma completa (pop, cadencia a
+dos, sacudida). Ahora que la sabe, el campo pasa a ser
+:class:`ConfiguracionDeMovimiento | None` — un modelo Pydantic propio, no un
+``dict`` libre — con validación real acá (no en el intérprete, a diferencia de
+los placeholders de arriba): a diferencia de ``subtitulos``/``sonidos``/etc.,
+que todavía no tienen forma conocida, ``movimiento`` ya la tiene, así que
+diferir su validación no compra nada. Los defaults
+(``modo="zoom_suave"``, los tres flags en ``False``) reproducen el
+comportamiento de antes de este change; un preset que no menciona
+``movimiento`` (``None``) sigue dando exactamente lo mismo.
 """
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from kota.core.errores import ErrorDeUsuario
+from kota.core.render import MODO_POP_Y_ZOOM, MODO_ZOOM_SUAVE
 
 _MAXIMO_SEGUNDOS_POR_IMAGEN = 60.0
 """Mismo tope que :data:`kota.core.esquema.Proyecto.segundos_por_imagen`: un
@@ -72,6 +82,53 @@ def _validar_texto_no_vacio(valor: object, *, campo: str) -> str:
     return valor
 
 
+class ConfiguracionDeMovimiento(BaseModel):
+    """Movimiento de un preset (change ``doodle-movimiento``): modo y qué efectos doodle activa.
+
+    Atributos:
+        modo: :data:`~kota.core.render.MODO_ZOOM_SUAVE` (default, el
+            acercamiento constante de siempre) o
+            :data:`~kota.core.render.MODO_POP_Y_ZOOM` (le agrega, sobre la
+            misma base, los tres efectos de abajo). Un ``modo`` que no sea
+            ninguno de los dos levanta ``ErrorDeUsuario`` acá mismo, al
+            construir el preset — no en el intérprete: ver el docstring del
+            módulo.
+        pop_activado: Entrada "pop" con rebote al empezar la toma. Sin efecto
+            si ``modo`` no es ``pop_y_zoom``.
+        cadencia_a_dos: Zoom "on twos" (cada 2 cuadros). Sin efecto si
+            ``modo`` no es ``pop_y_zoom``.
+        sacudida_en_enfasis: Sacudida chica en las tomas de énfasis (``!`` o
+            una cifra en el texto de la escena). Sin efecto si ``modo`` no es
+            ``pop_y_zoom``.
+        zoom_maximo, incremento_por_cuadro: Overrides puntuales de
+            :data:`~kota.core.render.ZOOM_MAXIMO`/
+            :data:`~kota.core.render.ZOOM_INCREMENTO_POR_CUADRO` (la misma
+            posibilidad que ya daba el ``dict`` libre de antes de este
+            change, portada acá como campos tipados). ``None`` (el default de
+            ambos) usa la constante de :mod:`kota.core.render`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    modo: Literal["zoom_suave", "pop_y_zoom"] = MODO_ZOOM_SUAVE
+    pop_activado: bool = False
+    cadencia_a_dos: bool = False
+    sacudida_en_enfasis: bool = False
+    zoom_maximo: float | None = None
+    incremento_por_cuadro: float | None = None
+
+    @field_validator("modo", mode="before")
+    @classmethod
+    def _validar_modo(cls, valor: object) -> str:
+        if valor not in (MODO_ZOOM_SUAVE, MODO_POP_Y_ZOOM):
+            raise ErrorDeUsuario(
+                f"El modo de movimiento «{valor}» no está soportado "
+                f"(usar «{MODO_ZOOM_SUAVE}» o «{MODO_POP_Y_ZOOM}»).",
+                codigo="tipo_de_movimiento_no_soportado",
+            )
+        return valor
+
+
 class Preset(BaseModel):
     """Un estilo de edición declarativo: qué pedir y a qué ritmo, con
     placeholders para los efectos que todavía no existen (ver el docstring
@@ -94,12 +151,12 @@ class Preset(BaseModel):
             valor fijo que antes se pasaba a mano a
             :func:`kota.core.guion.dividir_guion`. Rango ``(0, 60]``, igual
             que :attr:`kota.core.esquema.Proyecto.segundos_por_imagen`.
-        movimiento: Placeholder de ``doodle-movimiento`` (tipo de movimiento
-            e intensidad). ``None`` usa el modo por defecto del motor (zoom
-            suave con las constantes actuales de
-            :mod:`kota.core.render`); el único ``dict`` soportado hoy es
-            ``{"tipo": "zoom_suave", ...}`` — lo valida
-            :mod:`kota.estilos.interprete`, no este modelo.
+        movimiento: :class:`ConfiguracionDeMovimiento` (change
+            ``doodle-movimiento``) o ``None``. ``None`` usa el modo por
+            defecto del motor (zoom suave con las constantes actuales de
+            :mod:`kota.core.render`) — igual que
+            ``ConfiguracionDeMovimiento()`` sin argumentos, que tiene los
+            mismos defaults.
         subtitulos: Placeholder de ``doodle-textura-y-subtitulos`` (estilo de
             fuente, color de la palabra clave). Sin efecto todavía.
         sonidos: Placeholder de un change futuro de sonidos. Sin efecto
@@ -109,11 +166,13 @@ class Preset(BaseModel):
         boil: Placeholder del efecto "boil" (temblor de trazo). Sin efecto
             todavía.
         semilla_base: Semilla para la variación determinística de los
-            efectos con azar (ver :attr:`kota.core.plan_de_render.PlanDeRender.semilla`,
-            que hoy tampoco se usa en ningún cálculo). Se guarda desde ahora
-            por el mismo motivo que ``PlanDeRender.semilla``: agregarla
-            después obligaría a cambiar la firma de todo lo que arma un
-            preset.
+            efectos con azar. Sigue sin usarse en ningún cálculo (distinta de
+            :attr:`kota.core.plan_de_render.PlanDeRender.semilla`, que
+            ``doodle-movimiento`` sí empezó a usar para la sacudida — ver
+            :mod:`kota.core.render` —, pero que viaja por el plan de render,
+            no por el preset). Se guarda desde ahora por el mismo motivo que
+            ``PlanDeRender.semilla``: agregarla después obligaría a cambiar
+            la firma de todo lo que arma un preset.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -122,7 +181,7 @@ class Preset(BaseModel):
     nombre: str
     estilo_de_imagen: str
     segundos_por_imagen: float
-    movimiento: dict | None = None
+    movimiento: ConfiguracionDeMovimiento | None = None
     subtitulos: dict | None = None
     sonidos: dict | None = None
     transiciones: dict | None = None

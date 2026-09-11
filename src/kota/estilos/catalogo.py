@@ -13,6 +13,20 @@ presets concretos que incluye son los dos marcados "Alta prioridad" en
   conviene más cerca de un extremo, y 4 no favorece ninguno de los dos sin
   motivo.
 
+Movimiento: los dos presets usan ``pop_y_zoom`` con todo activado (change
+``doodle-movimiento``)
+--------------------------------------------------------------------------------
+Los tres efectos de ``doodle-movimiento`` (pop con rebote, cadencia a dos,
+sacudida en énfasis) son "el look doodle hecho a mano" que describe
+``PLAN.md``, y estos dos son justo los presets doodle del catálogo — no tiene
+sentido que un preset doodle se quede en el "zoom suave" liso. Los dos activan
+:attr:`~kota.estilos.preset.ConfiguracionDeMovimiento.pop_activado`,
+:attr:`~kota.estilos.preset.ConfiguracionDeMovimiento.cadencia_a_dos` y
+:attr:`~kota.estilos.preset.ConfiguracionDeMovimiento.sacudida_en_enfasis` sin
+overridear ``zoom_maximo``/``incremento_por_cuadro`` (quedan en las constantes
+de :mod:`kota.core.render`): no hay todavía evidencia de que estos dos estilos
+necesiten un ritmo de zoom distinto entre sí.
+
 El texto de ``estilo_de_imagen`` de ambos se portó tal cual del boceto
 (``videofacil/motor/estilos.py``, ``ESTILOS["stickman_doodle"]`` y
 ``ESTILOS["doodle_amarillo"]``): es texto ya afinado a mano contra un
@@ -46,10 +60,21 @@ necesita que el proyecto recuerde el preset entre pasos del asistente.
 from __future__ import annotations
 
 from kota.core.errores import ErrorDeUsuario
-from kota.estilos.preset import Preset
+from kota.core.render import MODO_POP_Y_ZOOM
+from kota.estilos.preset import ConfiguracionDeMovimiento, Preset
 
 ID_STICKMAN_DOODLE = "stickman-doodle"
 ID_DOODLE_AMARILLO = "doodle-amarillo"
+
+_MOVIMIENTO_DOODLE = ConfiguracionDeMovimiento(
+    modo=MODO_POP_Y_ZOOM,
+    pop_activado=True,
+    cadencia_a_dos=True,
+    sacudida_en_enfasis=True,
+)
+"""Movimiento de los dos presets doodle (ver "Movimiento..." en el docstring
+del módulo): los tres efectos de ``doodle-movimiento`` activados, sin
+overrides de ritmo de zoom."""
 
 _PRESETS: dict[str, Preset] = {
     ID_STICKMAN_DOODLE: Preset(
@@ -61,6 +86,7 @@ _PRESETS: dict[str, Preset] = {
             "plain white background, educational explainer style"
         ),
         segundos_por_imagen=3.0,
+        movimiento=_MOVIMIENTO_DOODLE,
     ),
     ID_DOODLE_AMARILLO: Preset(
         id=ID_DOODLE_AMARILLO,
@@ -72,6 +98,7 @@ _PRESETS: dict[str, Preset] = {
             "in Spanish"
         ),
         segundos_por_imagen=4.0,
+        movimiento=_MOVIMIENTO_DOODLE,
     ),
 }
 

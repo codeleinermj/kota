@@ -83,10 +83,12 @@ distinto (ver :func:`_ruta_para_lista_concat`): ahí el formato es
 
 from __future__ import annotations
 
+import random
 import shutil
 import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
@@ -103,11 +105,82 @@ módulo). ``2`` es lo que ya usaba el boceto; no se toca acá."""
 
 ZOOM_INCREMENTO_POR_CUADRO = 0.0008
 ZOOM_MAXIMO = 1.15
-"""Parámetros del único modo de movimiento de este change: "zoom suave", un
-acercamiento lineal y constante. Con ``FPS_POR_DEFECTO=30`` una toma de 5 s
-(150 cuadros) llega a zoom ×1.12: perceptible pero no mareante. Los presets
-de movimiento (pop con rebote, sacudida, cadencia a dos) son de
-``doodle-movimiento`` (Fase 3); acá alcanza un modo fijo."""
+"""Parámetros por defecto del modo de movimiento "zoom suave": un acercamiento
+lineal y constante. Con ``FPS_POR_DEFECTO=30`` una toma de 5 s (150 cuadros)
+llega a zoom ×1.12: perceptible pero no mareante."""
+
+MODO_ZOOM_SUAVE = "zoom_suave"
+MODO_POP_Y_ZOOM = "pop_y_zoom"
+"""Los dos modos de movimiento que soporta :func:`renderizar_toma` (change
+``doodle-movimiento``, ``PLAN.md`` sección 2 "Qué significa doodle en Kota").
+``zoom_suave`` es el modo original de este módulo (acercamiento constante,
+sin variación); ``pop_y_zoom`` le agrega, sobre la misma base de zoompan, los
+tres efectos doodle: entrada "pop" con rebote, cadencia a dos (on twos) y
+sacudida en las tomas de énfasis. Viven acá (no en :mod:`kota.estilos.preset`)
+para que ese módulo los importe y no al revés — la flecha de dependencias va
+de ``estilos`` a ``core``, nunca al revés (ver ``tests/test_import_smoke.py``:
+``core`` no puede importar ``estilos``)."""
+
+POP_CUADRO_PICO = 3
+POP_CUADROS = 8
+POP_ZOOM_INICIAL = 0.92
+POP_ZOOM_PICO = 1.03
+"""Curva del "pop" de entrada (``PLAN.md``: "escala 0,92 → 1,03 → 1,0 en ~8
+cuadros"): sube de :data:`POP_ZOOM_INICIAL` a :data:`POP_ZOOM_PICO` en los
+primeros :data:`POP_CUADRO_PICO` cuadros y se asienta en ``1.0`` en el resto
+de :data:`POP_CUADROS`. Es una curva lineal a trozos (no una curva de rebote
+"de verdad", con overshoot amortiguado tipo resorte): alcanza para dar la
+sensación de "aparece" pedida y es la expresión más simple de escribir con
+``if()``/``lt()`` en el filtergraph de ``zoompan``, que es lo que
+:func:`_construir_expresion_de_zoom` arma."""
+
+SACUDIDA_CUADROS_MINIMO = 4
+SACUDIDA_CUADROS_MAXIMO = 6
+SACUDIDA_MAGNITUD_MINIMA_PX = 3
+SACUDIDA_MAGNITUD_MAXIMA_PX = 8
+"""Rango de la sacudida en énfasis (``PLAN.md``: "desplazamiento chico de 4-6
+cuadros"). La duración sale de :data:`SACUDIDA_CUADROS_MINIMO`/``MAXIMO`` y la
+magnitud (en píxeles, antes de escalar por :data:`SUPERSAMPLE`) de
+:data:`SACUDIDA_MAGNITUD_MINIMA_PX`/``MAXIMA``, ambas elegidas con
+``random.Random(semilla)`` (ver :class:`AjustesDeMovimiento` y
+:func:`_parametros_de_sacudida`) para que el mismo proyecto dé siempre la
+misma sacudida."""
+
+
+@dataclass(frozen=True)
+class AjustesDeMovimiento:
+    """Parámetros concretos de movimiento para una toma (change ``doodle-movimiento``).
+
+    El default de cada campo reproduce el comportamiento de "zoom suave" que
+    ya existía antes de este change: :func:`renderizar_toma` sin
+    ``ajustes_de_movimiento`` (o con uno construido sin argumentos) da
+    exactamente el mismo filtergraph que antes. :mod:`kota.estilos.interprete`
+    es quien arma este objeto a partir de un
+    :class:`~kota.estilos.preset.Preset`.
+
+    Atributos:
+        modo: :data:`MODO_ZOOM_SUAVE` o :data:`MODO_POP_Y_ZOOM`. Selecciona
+            qué filtro arma :func:`renderizar_toma`; los tres flags de abajo
+            solo tienen efecto con ``MODO_POP_Y_ZOOM``.
+        zoom_incremento_por_cuadro, zoom_maximo: Igual que las constantes de
+            módulo del mismo nombre (:data:`ZOOM_INCREMENTO_POR_CUADRO`,
+            :data:`ZOOM_MAXIMO`), pero por-instancia para que un preset pueda
+            pedir un ritmo de zoom distinto.
+        pop_activado: Entrada "pop" con rebote en los primeros
+            :data:`POP_CUADROS` cuadros de la toma.
+        cadencia_a_dos: El zoom avanza cada 2 cuadros ("on twos") en vez de
+            cada uno.
+        sacudida_en_enfasis: Sacudida chica en las tomas con
+            :attr:`~kota.core.plan_de_render.PlanDeToma.es_de_enfasis`.
+    """
+
+    modo: str = MODO_ZOOM_SUAVE
+    zoom_incremento_por_cuadro: float = ZOOM_INCREMENTO_POR_CUADRO
+    zoom_maximo: float = ZOOM_MAXIMO
+    pop_activado: bool = False
+    cadencia_a_dos: bool = False
+    sacudida_en_enfasis: bool = False
+
 
 COLOR_DE_RELLENO = "black"
 """Fondo que se renderiza cuando una toma no tiene imagen
@@ -182,14 +255,116 @@ def _ruta_para_lista_concat(ruta: Path) -> str:
     return str(ruta).replace("\\", "\\\\").replace("'", "\\'")
 
 
-def _filtro_zoom_suave(ancho: int, alto: int, fps: int) -> str:
-    """Filtergraph de video del modo "zoom suave": supersample, crop centrado, zoompan."""
+def _filtro_zoom_suave(
+    ancho: int,
+    alto: int,
+    fps: int,
+    *,
+    incremento: float = ZOOM_INCREMENTO_POR_CUADRO,
+    maximo: float = ZOOM_MAXIMO,
+) -> str:
+    """Filtergraph de video del modo "zoom suave": supersample, crop centrado, zoompan.
+
+    ``incremento``/``maximo`` son parámetros (y no las constantes de módulo a
+    secas) desde ``doodle-movimiento``, para que un preset con
+    ``modo="zoom_suave"`` pueda pedir un ritmo de zoom distinto sin cambiar de
+    modo; los defaults son las constantes de siempre, así que un llamador que
+    no los pasa obtiene el filtergraph exacto de antes de este change (mismo
+    ``z='min(zoom+incremento,maximo)'`` recursivo, cuadro a cuadro).
+    """
     ancho_2x, alto_2x = ancho * SUPERSAMPLE, alto * SUPERSAMPLE
     return (
         f"scale={ancho_2x}:{alto_2x}:force_original_aspect_ratio=increase,"
         f"crop={ancho_2x}:{alto_2x},"
-        f"zoompan=z='min(zoom+{ZOOM_INCREMENTO_POR_CUADRO},{ZOOM_MAXIMO})':"
+        f"zoompan=z='min(zoom+{incremento},{maximo})':"
         "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        f"d=1:s={ancho}x{alto}:fps={fps}"
+    )
+
+
+def _construir_expresion_de_zoom(ajustes: AjustesDeMovimiento) -> str:
+    """La expresión ``z=`` de ``zoompan`` para :data:`MODO_POP_Y_ZOOM`.
+
+    A diferencia de :func:`_filtro_zoom_suave` (recursiva: cada cuadro lee el
+    ``zoom`` del cuadro anterior), esta expresión es **absoluta**: calcula el
+    zoom del cuadro ``on`` directamente en función de ``on``, sin depender del
+    valor anterior. Eso es lo que permite componer el pop (que necesita fijar
+    un valor concreto en los primeros cuadros, no "seguir incrementando desde
+    donde estaba") con la cadencia a dos sin dos ramas de código separadas.
+
+    Cadencia a dos (``PLAN.md``): en vez de que el zoom avance con ``on``,
+    avanza con ``floor(on/2)`` — el mismo valor dos cuadros seguidos antes de
+    saltar al siguiente, la técnica de animación "on twos".
+
+    Pop (``PLAN.md``): si :attr:`AjustesDeMovimiento.pop_activado`, los
+    primeros :data:`POP_CUADROS` cuadros usan una curva a trozos
+    (:data:`POP_ZOOM_INICIAL` → :data:`POP_ZOOM_PICO` → ``1.0``) en vez de la
+    fórmula base; de ahí en más, la fórmula base retoma desde ``1.0`` (que es
+    justo donde el pop la deja).
+    """
+    paso = "floor(on/2)" if ajustes.cadencia_a_dos else "on"
+    base = f"min(1+{ajustes.zoom_incremento_por_cuadro}*{paso},{ajustes.zoom_maximo})"
+    if not ajustes.pop_activado:
+        return base
+
+    subida_al_pico = POP_ZOOM_PICO - POP_ZOOM_INICIAL
+    bajada_al_reposo = POP_ZOOM_PICO - 1.0
+    cuadros_de_bajada = POP_CUADROS - POP_CUADRO_PICO
+    subida = f"({POP_ZOOM_INICIAL}+{subida_al_pico}*on/{POP_CUADRO_PICO})"
+    bajada = f"({POP_ZOOM_PICO}-{bajada_al_reposo}*(on-{POP_CUADRO_PICO})/{cuadros_de_bajada})"
+    return f"if(lt(on,{POP_CUADRO_PICO}),{subida},if(lt(on,{POP_CUADROS}),{bajada},{base}))"
+
+
+def _parametros_de_sacudida(rng: random.Random) -> tuple[int, int, int]:
+    """``(duracion_en_cuadros, dx_px, dy_px)`` de una sacudida, desde ``rng``.
+
+    ``dx``/``dy`` son desplazamientos con signo (pueden ser negativos): la
+    dirección de la sacudida también es parte de lo aleatorio, no solo la
+    magnitud. En píxeles del espacio *antes* de aplicar
+    :data:`SUPERSAMPLE` — :func:`_filtro_pop_y_zoom` los escala.
+    """
+    duracion = rng.randint(SACUDIDA_CUADROS_MINIMO, SACUDIDA_CUADROS_MAXIMO)
+    dx = rng.choice((-1, 1)) * rng.randint(SACUDIDA_MAGNITUD_MINIMA_PX, SACUDIDA_MAGNITUD_MAXIMA_PX)
+    dy = rng.choice((-1, 1)) * rng.randint(SACUDIDA_MAGNITUD_MINIMA_PX, SACUDIDA_MAGNITUD_MAXIMA_PX)
+    return duracion, dx, dy
+
+
+def _filtro_pop_y_zoom(
+    ancho: int,
+    alto: int,
+    fps: int,
+    ajustes: AjustesDeMovimiento,
+    *,
+    es_de_enfasis: bool,
+    rng: random.Random,
+) -> str:
+    """Filtergraph de video del modo "pop y zoom": zoom suave + pop + cadencia + sacudida.
+
+    Misma base de ``scale``/``crop``/``zoompan`` que :func:`_filtro_zoom_suave`
+    (ver el docstring del módulo, "Rutas con espacios/paréntesis..." no aplica
+    acá, pero sí el mismo criterio de un solo filtergraph por toma). El zoom
+    sale de :func:`_construir_expresion_de_zoom`; la sacudida, si
+    ``ajustes.sacudida_en_enfasis`` y ``es_de_enfasis`` son ambos verdaderos,
+    se suma a ``x``/``y`` solo durante su ventana de cuadros
+    (:func:`_parametros_de_sacudida`), arrancando apenas termina el pop (o en
+    el cuadro 0 si no hay pop) para no competir visualmente con él.
+    """
+    ancho_2x, alto_2x = ancho * SUPERSAMPLE, alto * SUPERSAMPLE
+    zoom_expr = _construir_expresion_de_zoom(ajustes)
+    x_expr = "iw/2-(iw/zoom/2)"
+    y_expr = "ih/2-(ih/zoom/2)"
+
+    if ajustes.sacudida_en_enfasis and es_de_enfasis:
+        inicio = POP_CUADROS if ajustes.pop_activado else 0
+        duracion, dx, dy = _parametros_de_sacudida(rng)
+        condicion = f"between(on,{inicio},{inicio + duracion})"
+        x_expr += f"+if({condicion},{dx * SUPERSAMPLE},0)"
+        y_expr += f"+if({condicion},{dy * SUPERSAMPLE},0)"
+
+    return (
+        f"scale={ancho_2x}:{alto_2x}:force_original_aspect_ratio=increase,"
+        f"crop={ancho_2x}:{alto_2x},"
+        f"zoompan=z='{zoom_expr}':x='{x_expr}':y='{y_expr}':"
         f"d=1:s={ancho}x{alto}:fps={fps}"
     )
 
@@ -203,8 +378,10 @@ def renderizar_toma(
     destino: Path,
     *,
     hilos_de_encoder: int | None = None,
+    ajustes_de_movimiento: AjustesDeMovimiento | None = None,
+    semilla: int = 0,
 ) -> None:
-    """Renderiza una toma: imagen (o fondo liso) + zoom suave + subtítulos quemados.
+    """Renderiza una toma: imagen (o fondo liso) + movimiento + subtítulos quemados.
 
     No dibuja transiciones: :attr:`PlanDeToma.imagen_anterior` está en el
     plan para que ``doodle-transiciones`` (Fase 3) lo use más adelante, pero
@@ -225,11 +402,25 @@ def renderizar_toma(
             deja que FFmpeg decida (todos los núcleos); acotarlo evita que
             ``libx264`` sobresuscriba la CPU cuando :func:`renderizar` corre
             varias tomas en paralelo (ver docstring del módulo).
+        ajustes_de_movimiento: Modo de movimiento y sus parámetros (change
+            ``doodle-movimiento``). ``None`` (el default) reproduce el
+            "zoom suave" de siempre —:class:`AjustesDeMovimiento` por su
+            cuenta ya tiene ese default, así que un llamador que no pasa este
+            argumento nunca nota el change.
+        semilla: Semilla para la sacudida de énfasis
+            (:attr:`AjustesDeMovimiento.sacudida_en_enfasis`), normalmente
+            :attr:`~kota.core.plan_de_render.PlanDeRender.semilla`. Se combina
+            con :attr:`~kota.core.plan_de_render.PlanDeToma.numero_de_escena`
+            (``random.Random(semilla + numero_de_escena)``) para que cada
+            toma tenga su propia secuencia de azar, determinística por
+            proyecto. Sin efecto si el modo no es :data:`MODO_POP_Y_ZOOM` o
+            la toma no tiene sacudida activada.
 
     Levanta:
         ErrorDeSistema: lo que levante :func:`~kota.core.ffmpeg.ejecutar_ffmpeg`.
     """
     duracion = plan_toma.cuadros / fps
+    ajustes = ajustes_de_movimiento or AjustesDeMovimiento()
 
     if plan_toma.imagen is not None:
         entrada = [
@@ -242,7 +433,25 @@ def renderizar_toma(
             "-i",
             str(plan_toma.imagen),
         ]
-        filtros = [_filtro_zoom_suave(ancho, alto, fps)]
+        if ajustes.modo == MODO_POP_Y_ZOOM:
+            rng = random.Random(semilla + plan_toma.numero_de_escena)
+            filtro_de_movimiento = _filtro_pop_y_zoom(
+                ancho,
+                alto,
+                fps,
+                ajustes,
+                es_de_enfasis=plan_toma.es_de_enfasis,
+                rng=rng,
+            )
+        else:
+            filtro_de_movimiento = _filtro_zoom_suave(
+                ancho,
+                alto,
+                fps,
+                incremento=ajustes.zoom_incremento_por_cuadro,
+                maximo=ajustes.zoom_maximo,
+            )
+        filtros = [filtro_de_movimiento]
     else:
         logger.warning(
             "La toma de la escena %s no tiene imagen: se renderiza un fondo liso (%s).",
@@ -459,6 +668,7 @@ def renderizar(
     hilos_de_encoder: int | None = None,
     avisar_progreso: Callable[[int, int], None] | None = None,
     cancelar: threading.Event | None = None,
+    ajustes_de_movimiento: AjustesDeMovimiento | None = None,
 ) -> Path:
     """Orquesta el render completo: una toma por escena, unión y mezcla de audio.
 
@@ -519,6 +729,9 @@ def renderizar(
             terminan (hasta ``max_workers`` de ellas), pero ninguna toma nueva
             arranca: el chequeo ocurre al principio de cada llamada, dentro
             del hilo que la ejecuta, no al momento de encolarla.
+        ajustes_de_movimiento: Se pasa tal cual a cada :func:`renderizar_toma`,
+            junto con ``plan.semilla`` (change ``doodle-movimiento``). ``None``
+            (el default) da el "zoom suave" de siempre.
 
     Returns:
         ``destino``.
@@ -568,6 +781,8 @@ def renderizar(
                 ass_path,
                 rutas_de_tomas[indice],
                 hilos_de_encoder=hilos_de_encoder,
+                ajustes_de_movimiento=ajustes_de_movimiento,
+                semilla=plan.semilla,
             )
             logger.debug(
                 "Toma %s/%s renderizada (escena %s).",

@@ -93,13 +93,25 @@ el mismo video —condición para poder debuggear, y para que una vista previa
 corresponda al render final— esa variación tiene que salir de un
 ``random.Random(semilla)`` explícito y nunca del ``random`` global del módulo.
 
-Hoy **no hay ninguna aleatoriedad todavía**, así que
-:func:`construir_plan_de_render` recibe la semilla y la guarda en
-:attr:`PlanDeRender.semilla` sin usarla en ningún cálculo. Se agrega ahora,
-vacía, porque agregarla después significaría cambiar la firma de la función
-principal y de todos sus llamadores; y queda guardada en el plan para que el
-consumidor haga ``random.Random(plan.semilla)`` en vez de inventar su propia
-fuente de azar.
+Hasta ``estilos-como-presets`` no había ninguna aleatoriedad todavía, así que
+:func:`construir_plan_de_render` recibía la semilla y la guardaba en
+:attr:`PlanDeRender.semilla` sin usarla en ningún cálculo. Desde
+``doodle-movimiento`` sí se usa: :mod:`kota.core.render` arma
+``random.Random(plan.semilla + toma.numero_de_escena)`` para la sacudida de
+énfasis (un ``Random`` por toma, no uno global reusado, para que agregar o
+sacar una toma no corra la secuencia de las demás).
+
+``es_de_enfasis`` (change ``doodle-movimiento``): ¿por qué se calcula acá?
+--------------------------------------------------------------------------------
+La sacudida en énfasis necesita saber qué tomas vienen de una frase con ``!``
+o una cifra. Esa detección se calcula **acá**, en :func:`construir_plan_de_tomas`
+(una función de :func:`_es_de_enfasis` sobre ``escena.texto``), y no en
+:mod:`kota.core.render` en el momento de renderizar, por el mismo argumento
+que separa "planear" de "ejecutar" en todo este módulo: qué cuenta como
+énfasis es una decisión sobre el **contenido** del guion (¿debería una palabra
+marcada como clave contar también? ¿y una cifra con coma decimal?), no una
+decisión sobre FFmpeg. Dejar a ``render.py`` sin ese conocimiento significa
+que evolucionar la heurística de énfasis nunca toca el ejecutor.
 
 Por qué este módulo no conoce a los proveedores de voz
 --------------------------------------------------------------------------------
@@ -130,6 +142,7 @@ garantía. Lo que sí se valida son los parámetros de render que *nadie más* m
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -174,6 +187,17 @@ configurada."""
 
 SEMILLA_POR_DEFECTO = 0
 """Semilla determinística por defecto (ver el docstring del módulo)."""
+
+_PATRON_DE_ENFASIS = re.compile(r"[!¡]|\d")
+"""Heurística de énfasis (change ``doodle-movimiento``, ver el docstring del
+módulo): ``!``/``¡`` (una exclamación) o una cifra. Deliberadamente simple —
+sin mirar palabras marcadas como clave todavía, que ``PLAN.md`` deja como
+"si lo dejaste preparado" y no como requisito de este change."""
+
+
+def _es_de_enfasis(texto: str) -> bool:
+    """``True`` si ``texto`` tiene una exclamación o una cifra (ver :data:`_PATRON_DE_ENFASIS`)."""
+    return _PATRON_DE_ENFASIS.search(texto) is not None
 
 
 class PalabraHablada(Protocol):
@@ -222,6 +246,10 @@ class PlanDeToma:
         fin: Segundo exacto donde termina, pausa incluida. El ``fin`` de una toma
             es el ``inicio`` de la siguiente: las tomas son contiguas y cubren
             todo el video, sin huecos.
+        es_de_enfasis: ``True`` si el texto de la escena tiene una exclamación
+            o una cifra (:func:`_es_de_enfasis`, change ``doodle-movimiento``).
+            El preset decide si esto dispara la sacudida; acá solo se guarda el
+            dato, calculado a partir del guion.
     """
 
     numero_de_escena: int
@@ -231,6 +259,7 @@ class PlanDeToma:
     inicio: float
     fin: float
     imagen_anterior: Path | None = None
+    es_de_enfasis: bool = False
 
 
 @dataclass(frozen=True)
@@ -367,6 +396,7 @@ def construir_plan_de_tomas(
                 inicio=inicio,
                 fin=fin,
                 imagen_anterior=imagen_anterior,
+                es_de_enfasis=_es_de_enfasis(escena.texto),
             )
         )
         imagen_anterior = imagen

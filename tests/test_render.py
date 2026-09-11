@@ -9,6 +9,7 @@ recorte de subtítulos por toma, validaciones que no llegan a tocar FFmpeg).
 
 from __future__ import annotations
 
+import random
 import subprocess
 import threading
 import wave
@@ -355,3 +356,119 @@ def test_renderizar_toma_pasa_threads_a_ffmpeg(
 
     assert "-threads" in comandos[0]
     assert comandos[0][comandos[0].index("-threads") + 1] == "2"
+
+
+# --- Movimiento doodle (change `doodle-movimiento`) ----------------------------
+
+
+def test_filtro_pop_y_zoom_es_distinto_del_filtro_zoom_suave() -> None:
+    """El modo nuevo tiene que armar un filtergraph distinto al de siempre."""
+    ajustes = render.AjustesDeMovimiento(
+        modo=render.MODO_POP_Y_ZOOM, pop_activado=True, cadencia_a_dos=True
+    )
+
+    filtro_suave = render._filtro_zoom_suave(64, 64, 30)
+    filtro_pop = render._filtro_pop_y_zoom(
+        64,
+        64,
+        30,
+        ajustes,
+        es_de_enfasis=False,
+        rng=None,  # type: ignore[arg-type]
+    )
+
+    assert filtro_pop != filtro_suave
+
+
+def test_expresion_de_zoom_con_cadencia_a_dos_usa_floor_on_2() -> None:
+    con_cadencia = render._construir_expresion_de_zoom(
+        render.AjustesDeMovimiento(cadencia_a_dos=True)
+    )
+    sin_cadencia = render._construir_expresion_de_zoom(
+        render.AjustesDeMovimiento(cadencia_a_dos=False)
+    )
+
+    assert "floor(on/2)" in con_cadencia
+    assert "floor(on/2)" not in sin_cadencia
+
+
+def test_renderizar_toma_sin_ajustes_de_movimiento_da_el_filtro_zoom_suave_de_siempre(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Regresión: el default (sin `ajustes_de_movimiento`) no cambia el render de antes."""
+    comandos: list[list[str]] = []
+
+    def _ejecutar_falso(argumentos: list[str], **_: object) -> subprocess.CompletedProcess:
+        comandos.append(argumentos)
+        Path(argumentos[-1]).write_bytes(b"\x00")
+        return subprocess.CompletedProcess(argumentos, 0)
+
+    monkeypatch.setattr(render, "ejecutar_ffmpeg", _ejecutar_falso)
+
+    toma = PlanDeToma(
+        numero_de_escena=1,
+        imagen=_imagen_de_prueba(tmp_path / "001.png"),
+        cuadro_inicial=0,
+        cuadros=10,
+        inicio=0.0,
+        fin=1.0,
+    )
+    render.renderizar_toma(toma, 64, 64, 30, None, tmp_path / "t.mp4")
+
+    filtro_usado = comandos[0][comandos[0].index("-vf") + 1]
+    assert filtro_usado == render._filtro_zoom_suave(64, 64, 30)
+
+
+def test_parametros_de_sacudida_son_deterministas_con_la_misma_semilla() -> None:
+    primero = render._parametros_de_sacudida(random.Random(42))
+    segundo = render._parametros_de_sacudida(random.Random(42))
+
+    assert primero == segundo
+
+
+def test_parametros_de_sacudida_pueden_diferir_con_semillas_distintas() -> None:
+    resultados = {render._parametros_de_sacudida(random.Random(semilla)) for semilla in range(10)}
+
+    assert len(resultados) > 1
+
+
+def test_renderizar_con_modo_pop_y_zoom_produce_un_mp4_valido(tmp_path: Path) -> None:
+    """Render real chico con el modo nuevo activado (mismo patrón que el test de integración)."""
+    imagenes = {
+        1: _imagen_de_prueba(tmp_path / "001.png", (200, 30, 30)),
+        2: _imagen_de_prueba(tmp_path / "002.png", (30, 30, 200)),
+    }
+    escenas = [
+        Escena(numero=1, texto="¡Cuidado!"),
+        Escena(numero=2, texto="un día normal"),
+    ]
+    duraciones = [0.6, 0.6]
+    fps = 10
+
+    plan = construir_plan_de_render(
+        escenas, duraciones, [[], []], imagenes=imagenes, fps=fps, semilla=123
+    )
+    narracion = _wav_de_silencio(tmp_path / "narracion.wav", plan.duracion_total)
+    destino = tmp_path / "final.mp4"
+    ajustes = render.AjustesDeMovimiento(
+        modo=render.MODO_POP_Y_ZOOM,
+        pop_activado=True,
+        cadencia_a_dos=True,
+        sacudida_en_enfasis=True,
+    )
+
+    ruta_final = render.renderizar(
+        plan,
+        tmp_path / "trabajo",
+        destino,
+        narracion=narracion,
+        ancho=64,
+        alto=64,
+        ajustes_de_movimiento=ajustes,
+    )
+
+    assert ruta_final == destino
+    assert destino.is_file()
+    assert destino.stat().st_size > 0
+    duracion_real = _duracion_de(destino)
+    assert duracion_real == pytest.approx(plan.duracion_total, abs=0.2)
