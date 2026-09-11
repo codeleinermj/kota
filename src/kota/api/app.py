@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import threading
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 from PIL import Image
@@ -40,14 +41,23 @@ from pydantic import BaseModel, ValidationError
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.utils import secure_filename
 
-from kota.api.esquemas_http import CrearProyectoRequest, GuardarGuionRequest
+from kota.api.esquemas_http import CrearProyectoRequest, CrearRenderRequest, GuardarGuionRequest
+from kota.api.trabajos import (
+    LIMITE_DE_TRABAJOS_CONCURRENTES_POR_DEFECTO,
+    RegistroDeTrabajos,
+    ejecutar_render_en_hilo,
+    eventos_de_progreso,
+)
+from kota.cli import VOCES_DISPONIBLES, VOZ_EDGE, construir_proveedor
 from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 from kota.core.escenas import aplicar_division
 from kota.core.ffmpeg import encontrar_ffmpeg
 from kota.core.imagenes import emparejar_por_numero, listar_imagenes
 from kota.core.pedido import ESTILO_POR_DEFECTO, FORMATO_POR_DEFECTO, texto_del_pedido
+from kota.core.plan_de_render import FPS_POR_DEFECTO
 from kota.core.proyecto import cargar, carpeta_de_proyecto, crear, guardar, listar
 from kota.core.registro import obtener_logger
+from kota.core.subtitulos_ass import ALTO_16_9, ANCHO_16_9
 
 logger = obtener_logger(__name__)
 
@@ -63,6 +73,7 @@ que no limitaba ``MAX_CONTENT_LENGTH`` en absoluto."""
 
 _CODIGOS_A_STATUS: dict[str, int] = {
     "proyecto_inexistente": 404,
+    "trabajo_inexistente": 404,
 }
 """Códigos de :class:`ErrorDeUsuario` que no son un 400 genérico. Todo lo que
 no está acá cae en 400: es el status correcto para casi todo error de
@@ -70,13 +81,27 @@ usuario, y esta tabla es el único lugar que hace falta tocar para las
 excepciones (hoy, solo "no existe" pasa a ser 404)."""
 
 
-def crear_app(*, max_subida_bytes: int = MAX_SUBIDA_BYTES_POR_DEFECTO) -> Flask:
-    """Arma la app Flask. Sin estado global fuera de esta instancia."""
+def crear_app(
+    *,
+    max_subida_bytes: int = MAX_SUBIDA_BYTES_POR_DEFECTO,
+    limite_de_trabajos_concurrentes: int = LIMITE_DE_TRABAJOS_CONCURRENTES_POR_DEFECTO,
+) -> Flask:
+    """Arma la app Flask. Sin estado global fuera de esta instancia.
+
+    ``limite_de_trabajos_concurrentes`` crea un :class:`~kota.api.trabajos.RegistroDeTrabajos`
+    propio de esta app (mismo criterio que ``max_subida_bytes``): cada test
+    puede armar su propia app con su propio límite, sin pisarse con otros
+    tests ni con un registro de trabajos global compartido entre requests de
+    apps distintas.
+    """
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = max_subida_bytes
 
+    registro_de_trabajos = RegistroDeTrabajos(limite_concurrentes=limite_de_trabajos_concurrentes)
+    app.extensions["registro_de_trabajos"] = registro_de_trabajos
+
     _registrar_manejadores_de_error(app)
-    _registrar_rutas(app)
+    _registrar_rutas(app, registro_de_trabajos)
     return app
 
 
@@ -136,6 +161,20 @@ def _cuerpo_json[T: BaseModel](modelo: type[T]) -> T:
         raise ErrorDeUsuario(_resumen_de_validacion(error), codigo="datos_invalidos") from error
 
 
+def _cuerpo_json_opcional[T: BaseModel](modelo: type[T]) -> T:
+    """Como :func:`_cuerpo_json`, pero para rutas donde el body es opcional.
+
+    ``POST /crear`` tiene sentido sin ningún body ("renderizá con lo que ya
+    tiene el proyecto"): a diferencia de :func:`_cuerpo_json`, acá la
+    ausencia de body **no** es un error, solo hace que ``modelo`` se
+    construya con sus defaults. Un body presente pero inválido sigue
+    rechazándose igual que en :func:`_cuerpo_json`.
+    """
+    if not request.data:
+        return modelo()
+    return _cuerpo_json(modelo)
+
+
 def _resumen_de_validacion(error: ValidationError) -> str:
     """Mensaje legible a partir de un ``ValidationError`` de Pydantic."""
     detalles = "; ".join(
@@ -148,7 +187,7 @@ def _resumen_de_validacion(error: ValidationError) -> str:
 # --- Rutas ----------------------------------------------------------------
 
 
-def _registrar_rutas(app: Flask) -> None:
+def _registrar_rutas(app: Flask, registro_de_trabajos: RegistroDeTrabajos) -> None:
     @app.get("/api/estado")
     def estado() -> Response:
         return jsonify(
@@ -231,6 +270,74 @@ def _registrar_rutas(app: Flask) -> None:
                 "escenas_sin_imagen": emparejamiento.escenas_sin_imagen,
             }
         )
+
+    @app.post("/api/proyectos/<id_proyecto>/crear")
+    def crear_render(id_proyecto: str) -> tuple[Response, int]:
+        """Lanza un render en un hilo de background y devuelve el id del trabajo.
+
+        El id del trabajo es el propio ``id_proyecto``: un proyecto solo puede
+        tener un render en curso a la vez (:meth:`RegistroDeTrabajos.crear`
+        rechaza un segundo intento con ``codigo="render_en_curso"``), así que
+        no hace falta un identificador separado.
+        """
+        datos = _cuerpo_json_opcional(CrearRenderRequest)
+        if datos.voz is not None and datos.voz not in VOCES_DISPONIBLES:
+            raise ErrorDeUsuario(
+                f"«{datos.voz}» no es una voz válida. Opciones: {', '.join(VOCES_DISPONIBLES)}.",
+                codigo="voz_invalida",
+            )
+
+        proyecto = cargar(id_proyecto)
+        if not proyecto.escenas:
+            raise ErrorDeUsuario(
+                "El proyecto no tiene escenas: guardá el guion primero.",
+                codigo="proyecto_sin_escenas",
+            )
+
+        proveedor = construir_proveedor(datos.voz or VOZ_EDGE)
+        trabajo = registro_de_trabajos.crear(id_proyecto)
+
+        hilo = threading.Thread(
+            target=ejecutar_render_en_hilo,
+            args=(id_proyecto, trabajo, proveedor),
+            kwargs={
+                "fps": datos.fps or FPS_POR_DEFECTO,
+                "ancho": datos.ancho or ANCHO_16_9,
+                "alto": datos.alto or ALTO_16_9,
+            },
+            daemon=True,
+        )
+        hilo.start()
+
+        return jsonify({"id_trabajo": id_proyecto, **trabajo.snapshot().a_json()}), 202
+
+    @app.get("/api/proyectos/<id_proyecto>/progreso")
+    def progreso(id_proyecto: str) -> Response:
+        """Progreso del render en curso, como *Server-Sent Events*.
+
+        Reemplaza el polling del boceto: el generador
+        (:func:`~kota.api.trabajos.eventos_de_progreso`) manda un evento por
+        cambio de estado y cierra el stream solo cuando el trabajo termina.
+        """
+        trabajo = registro_de_trabajos.obtener(id_proyecto)
+        if trabajo is None:
+            raise ErrorDeUsuario(
+                f"No hay ningún render en curso ni reciente para el proyecto «{id_proyecto}».",
+                codigo="trabajo_inexistente",
+            )
+        return Response(eventos_de_progreso(trabajo), mimetype="text/event-stream")
+
+    @app.post("/api/proyectos/<id_proyecto>/cancelar")
+    def cancelar_render(id_proyecto: str) -> Response:
+        """Pide cancelar el render en curso de ``id_proyecto`` (cooperativo, ver `trabajos.py`)."""
+        trabajo = registro_de_trabajos.obtener(id_proyecto)
+        if trabajo is None:
+            raise ErrorDeUsuario(
+                f"No hay ningún render en curso para el proyecto «{id_proyecto}».",
+                codigo="trabajo_inexistente",
+            )
+        trabajo.cancelar.set()
+        return jsonify({"cancelando": True, **trabajo.snapshot().a_json()})
 
     @app.get("/p/<id_proyecto>/<path:ruta>")
     def servir_archivo_de_proyecto(id_proyecto: str, ruta: str) -> Response:

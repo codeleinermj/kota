@@ -84,11 +84,12 @@ distinto (ver :func:`_ruta_para_lista_concat`): ahí el formato es
 from __future__ import annotations
 
 import shutil
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from kota.core.errores import ErrorDeSistema
+from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 from kota.core.ffmpeg import ejecutar_ffmpeg
 from kota.core.plan_de_render import PlanDeRender, PlanDeSubtitulo, PlanDeToma
 from kota.core.registro import obtener_logger
@@ -155,6 +156,10 @@ sin afectar de forma perceptible una narración real."""
 
 _UNION_SIN_TOMAS = "union_sin_tomas"
 _NARRACION_REQUERIDA = "narracion_requerida"
+RENDER_CANCELADO = "render_cancelado"
+"""``codigo`` del :class:`ErrorDeUsuario` que levanta :func:`renderizar` cuando
+``cancelar`` se activó (change ``cancelacion-real``). Es ``ErrorDeUsuario`` y no
+``ErrorDeSistema`` porque no es una falla: es la acción que el usuario pidió."""
 
 
 def _ruta_para_filtro(ruta: Path) -> str:
@@ -452,6 +457,8 @@ def renderizar(
     alto: int = ALTO_16_9,
     max_workers: int | None = None,
     hilos_de_encoder: int | None = None,
+    avisar_progreso: Callable[[int, int], None] | None = None,
+    cancelar: threading.Event | None = None,
 ) -> Path:
     """Orquesta el render completo: una toma por escena, unión y mezcla de audio.
 
@@ -485,6 +492,33 @@ def renderizar(
         hilos_de_encoder: Se pasa tal cual a cada :func:`renderizar_toma`
             (``-threads`` de FFmpeg), para acotar la sobresuscripción
             cuando ``max_workers`` es alto.
+        avisar_progreso: Si no es ``None``, se llama después de cada toma
+            renderizada con ``(tomas_hechas, tomas_totales)``. Opcional y sin
+            efecto en el render en sí: es el enganche que usa la capa HTTP
+            (``kota.api.trabajos``) para actualizar el progreso que ve el
+            usuario, sin que este módulo sepa nada de HTTP ni de trabajos.
+        cancelar: Cancelación cooperativa (change ``cancelacion-real``). Si no
+            es ``None``, se chequea **entre tomas** (nunca a mitad de una toma
+            en curso): antes de arrancar cada toma que todavía no se lanzó, si
+            ``cancelar.is_set()`` es verdadero se levanta
+            :class:`~kota.core.errores.ErrorDeUsuario` con
+            ``codigo="render_cancelado"`` sin invocar FFmpeg para ella.
+
+            Decisión de diseño: se eligió cancelar **entre tomas** y no matar
+            el proceso de FFmpeg de la toma en curso. Extender
+            :func:`~kota.core.ffmpeg.ejecutar_ffmpeg` para poder matar un
+            ``Popen`` a mitad de camino es viable (el módulo ya lo anticipa,
+            ver su docstring) pero es una superficie nueva (manejo de
+            señales/``Popen.kill()`` multiplataforma, sincronización con
+            ``subprocess.run(timeout=...)``) que no hace falta para que
+            "cancelado" sea **verdad**: con ``max_workers=None`` (secuencial,
+            el modo por defecto) cada toma tarda del orden de segundos, así
+            que cancelar dejar de consumir CPU en poco tiempo real sin tocar
+            ``ffmpeg.py``. En modo paralelo (``max_workers>1``) las tomas que
+            ``ThreadPoolExecutor.map`` ya empezó a ejecutar en un worker
+            terminan (hasta ``max_workers`` de ellas), pero ninguna toma nueva
+            arranca: el chequeo ocurre al principio de cada llamada, dentro
+            del hilo que la ejecuta, no al momento de encolarla.
 
     Returns:
         ``destino``.
@@ -493,6 +527,8 @@ def renderizar(
         ErrorDeSistema: con ``codigo="narracion_requerida"`` si ``narracion``
             no existe; lo que levanten :func:`renderizar_toma`,
             :func:`unir_tomas` o :func:`mezclar_audio`.
+        ErrorDeUsuario: con ``codigo="render_cancelado"`` si ``cancelar`` se
+            activó antes de que terminaran todas las tomas.
     """
     if not Path(narracion).is_file():
         raise ErrorDeSistema(
@@ -515,6 +551,14 @@ def renderizar(
 
         def _renderizar_una(indice_y_toma: tuple[int, PlanDeToma]) -> None:
             indice, toma = indice_y_toma
+            if cancelar is not None and cancelar.is_set():
+                # Cancelación entre tomas: esta toma ni arranca (ver el
+                # docstring de `renderizar` sobre por qué es "entre tomas" y
+                # no "mata el proceso en curso").
+                raise ErrorDeUsuario(
+                    "El render se canceló.",
+                    codigo=RENDER_CANCELADO,
+                )
             ass_path = _ass_de_la_toma(toma, plan.subtitulos, carpeta_de_trabajo, indice)
             renderizar_toma(
                 toma,
@@ -531,6 +575,8 @@ def renderizar(
                 len(plan.tomas),
                 toma.numero_de_escena,
             )
+            if avisar_progreso is not None:
+                avisar_progreso(indice + 1, len(plan.tomas))
 
         if max_workers is None or max_workers <= 1:
             for item in enumerate(plan.tomas):

@@ -10,6 +10,7 @@ recorte de subtítulos por toma, validaciones que no llegan a tocar FFmpeg).
 from __future__ import annotations
 
 import subprocess
+import threading
 import wave
 from pathlib import Path
 
@@ -17,7 +18,7 @@ import pytest
 from PIL import Image
 
 from kota.core import render
-from kota.core.errores import ErrorDeSistema
+from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 from kota.core.esquema import Escena
 from kota.core.ffmpeg import encontrar_ffmpeg
 from kota.core.plan_de_render import PlanDeSubtitulo, PlanDeToma, construir_plan_de_render
@@ -261,6 +262,77 @@ def test_renderizar_en_paralelo_da_el_mismo_resultado_que_secuencial(tmp_path: P
 
     assert destino.is_file()
     assert _duracion_de(destino) == pytest.approx(plan.duracion_total, abs=0.2)
+
+
+def test_avisar_progreso_se_llama_una_vez_por_toma_completada(tmp_path: Path) -> None:
+    """`avisar_progreso(hechas, total)` es el enganche que usa `kota.api.trabajos`."""
+    imagenes = {n: _imagen_de_prueba(tmp_path / f"{n}.png") for n in range(1, 3)}
+    escenas = [Escena(numero=n, texto=f"Escena {n}.") for n in (1, 2)]
+    fps = 10
+    plan = construir_plan_de_render(
+        escenas, [0.2, 0.2], [[] for _ in escenas], imagenes=imagenes, fps=fps
+    )
+    narracion = _wav_de_silencio(tmp_path / "narracion.wav", plan.duracion_total)
+    llamadas: list[tuple[int, int]] = []
+
+    render.renderizar(
+        plan,
+        tmp_path / "trabajo",
+        tmp_path / "salida.mp4",
+        narracion=narracion,
+        ancho=64,
+        alto=64,
+        avisar_progreso=lambda hechas, total: llamadas.append((hechas, total)),
+    )
+
+    assert llamadas == [(1, 2), (2, 2)]
+
+
+def test_renderizar_con_cancelacion_corta_entre_tomas(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Cancelar a mitad de camino corta el render: las tomas siguientes no arrancan.
+
+    Ver la decisión de diseño en el docstring de `render.renderizar`: la
+    cancelación es "entre tomas", no mata un proceso de FFmpeg en curso. Acá
+    se simula "el usuario canceló mientras se renderizaba la toma 1" seteando
+    el evento desde dentro de un `renderizar_toma` envuelto, y se verifica que
+    la toma 2 (y las siguientes) nunca se ejecutan.
+    """
+    imagenes = {n: _imagen_de_prueba(tmp_path / f"{n}.png") for n in range(1, 5)}
+    escenas = [Escena(numero=n, texto=f"Escena {n}.") for n in range(1, 5)]
+    fps = 10
+    plan = construir_plan_de_render(
+        escenas, [0.2] * 4, [[] for _ in escenas], imagenes=imagenes, fps=fps
+    )
+    narracion = _wav_de_silencio(tmp_path / "narracion.wav", plan.duracion_total)
+
+    cancelar = threading.Event()
+    tomas_ejecutadas: list[int] = []
+    original = render.renderizar_toma
+
+    def _renderizar_toma_y_cancelar(toma, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        tomas_ejecutadas.append(toma.numero_de_escena)
+        cancelar.set()  # "el usuario cancela" apenas arranca la primera toma
+        return original(toma, *args, **kwargs)
+
+    monkeypatch.setattr(render, "renderizar_toma", _renderizar_toma_y_cancelar)
+
+    with pytest.raises(ErrorDeUsuario) as excepcion:
+        render.renderizar(
+            plan,
+            tmp_path / "trabajo",
+            tmp_path / "salida.mp4",
+            narracion=narracion,
+            ancho=64,
+            alto=64,
+            cancelar=cancelar,
+        )
+
+    assert excepcion.value.codigo == "render_cancelado"
+    assert tomas_ejecutadas == [1]  # ninguna toma después de la cancelación corrió
+    assert not (tmp_path / "salida.mp4").exists()
+    assert not (tmp_path / "trabajo").exists()  # limpieza garantizada igual que en éxito
 
 
 def test_renderizar_toma_pasa_threads_a_ffmpeg(

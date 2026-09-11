@@ -44,3 +44,22 @@ class GuardarGuionRequest(BaseModel):
 
     texto: str
     segundos_por_imagen: float = SEGUNDOS_POR_IMAGEN_POR_DEFECTO
+
+
+class CrearRenderRequest(BaseModel):
+    """Cuerpo (opcional) de ``POST /api/proyectos/<id>/crear``.
+
+    Todos los campos son opcionales con default ``None`` porque este endpoint
+    también se puede llamar sin body: "renderizá con lo que ya tiene el
+    proyecto". Qué valores de ``voz`` son válidos (``edge``/``azure``/``falso``)
+    es una regla del dominio (:data:`kota.cli.VOCES_DISPONIBLES`), no de forma,
+    así que se valida en la ruta y no acá — mismo criterio que el resto de
+    este módulo (ver el docstring del módulo).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    voz: str | None = None
+    fps: int | None = None
+    ancho: int | None = None
+    alto: int | None = None
