@@ -389,7 +389,17 @@ function escucharProgreso() {
       detenerProgreso();
       el("btn-crear").disabled = false;
       if (snapshot.fase === "completado") mostrarResultado();
-      if (snapshot.fase === "error") mostrarAviso(snapshot.error ?? "El render terminó con un error.");
+      if (snapshot.fase === "error") {
+        // El aviso de arriba (`mostrarAviso`) ahora es sticky, pero además
+        // se repite el detalle acá, en el mismo cuadro de progreso donde el
+        // usuario ya está mirando — dos lugares en vez de confiar en uno
+        // solo. Antes esto quedaba en "Error.", sin ningún detalle visible
+        // (`snapshot.mensaje` es siempre ese texto genérico; el detalle
+        // real viaja en `snapshot.error`).
+        const detalle = snapshot.error ?? "El render terminó con un error.";
+        mostrarAviso(detalle);
+        el("texto-progreso").textContent = detalle;
+      }
     }
   };
 

@@ -48,12 +48,22 @@ h1, h2, h3 {
 }
 
 .aviso {
+  /* `sticky`, no estático: un error que aparece mientras el usuario está
+     scrolleado abajo (ej. en "3. Crear video", una página larga) tiene que
+     seguir visible sin que haga falta volver arriba a mano — bug real,
+     encontrado con el primer video de prueba: el aviso existía en el DOM
+     pero quedaba fuera de la pantalla, y lo único visible era "Error." en
+     el cuadro de progreso, sin ningún detalle. */
+  position: sticky;
+  top: 0;
+  z-index: 10;
   margin: 0.75rem 1.25rem;
   padding: 0.75rem 1rem;
   background: var(--aviso-fondo);
   border: 1px solid var(--aviso-borde);
   border-radius: 6px;
   color: #7a1f1f;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
 }
 
 main {
@@ -64,6 +74,17 @@ main {
 
 .vista {
   display: block;
+}
+
+.vista[hidden] {
+  /* Bug real, encontrado con el primer video de prueba: `display: block`
+     de arriba tiene el mismo peso que la regla `[hidden] { display: none }`
+     del navegador, y al ser una regla de autor gana igual — el atributo
+     `hidden` dejaba de ocultar nada. Resultado visible: "Mis proyectos" y
+     el asistente de un proyecto abierto se mostraban los dos a la vez, uno
+     debajo del otro. Esta regla, más específica, restaura el comportamiento
+     esperado de `hidden`. */
+  display: none;
 }
 
 /* --- Botones -------------------------------------------------------- */

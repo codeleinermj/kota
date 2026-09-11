@@ -152,7 +152,9 @@ def _importar_edge_tts() -> ModuleType:
     except ImportError as excepcion_original:
         raise ErrorDeUsuario(
             "La voz gratuita necesita el paquete «edge-tts», que no está instalado. "
-            "Instalalo con: pip install kota[voz-edge]",
+            "Si usás Iniciar.bat, cerrá esta ventana y volvé a abrirlo (ya debería "
+            "instalarse solo). Si corrés Kota a mano, instalalo con: "
+            "uv sync --extra voz-edge",
             codigo="edge_tts_no_instalado",
         ) from excepcion_original
     return edge_tts

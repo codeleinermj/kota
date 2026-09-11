@@ -44,8 +44,13 @@ if errorlevel 1 (
     )
 )
 
+rem "voz-edge" es la voz gratuita por defecto de Kota (edge-tts): sin este
+rem extra, "uv sync" a secas la deja afuera y el primer video que alguien
+rem intente crear falla siempre, sin excepcion (bug real, encontrado
+rem probando el asistente desde cero). Va acá, no en las dependencias base,
+rem para no forzarlo en instalaciones de desarrollo/CI que no lo necesitan.
 echo Instalando/actualizando Kota (uv sync)...
-uv sync
+uv sync --extra voz-edge
 if errorlevel 1 (
     echo.
     echo "uv sync" termino con errores. El mensaje de arriba dice que paso.
