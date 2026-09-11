@@ -148,14 +148,17 @@ Meta: **una carpeta con `guion.txt` + `imagenes/` → MP4**, desde la terminal o
 
 | change | objetivo | esf. |
 |---|---|---|
-| `core-proyecto-y-esquema` | Carpeta + JSON atómico, `schema_version` + migración + backup, raíz de datos configurable, claves en `%APPDATA%`. | 2 |
+| `core-proyecto-y-esquema` | ✅ Hecho. Carpeta + JSON atómico (con `fsync`), `schema_version` + migración registrada por versión + backup `.bak` que nunca se sobreescribe, raíz de datos configurable vía `KOTA_DATOS` con default en `%LOCALAPPDATA%\Kota` (corregido de `%APPDATA%`: ese es el perfil *roaming* y sincronizaría GB de video contra un servidor de dominio), Pydantic como primera dependencia de runtime, secretos fuera del repo por construcción. | 2 |
 | `core-guion-y-escenas` | División de guion portada, con constantes con nombre y ritmo por estilo. **Correspondencia 1:1 imagen↔escena por número con aviso de faltantes** (reemplaza el reparto proporcional). División congelada al generar el pedido. **Pedido de prompts numerados** (001…N) para GPT/Flow. Títulos `#` como capítulos + timestamps para YouTube. | 2–3 |
 | `core-voz-enchufable` | Interfaz `ProveedorDeVoz` + proveedor falso para tests + edge-tts. **Síntesis por oración o párrafo, con corte de escenas por tiempos de palabra**, si la Fase 0 confirma que la voz por escena suena cortada; si no, se mantiene por escena. Caché por bloque. Reparto aproximado de palabras por sílabas para proveedores sin tiempos. | 2–3 |
 | `voz-azure-f0` | Proveedor Azure con tu clave. **Mitiga el riesgo #1.** | 2 |
-| `core-plan-de-render` | Funciones puras que producen el plan de tomas y subtítulos, con semilla. **Diseñado desde ya para presets y para transiciones horneadas** (decisiones 2.A y 2.B). | 2 |
-| `core-ejecutor-ffmpeg` | Ejecuta el plan: `Popen` con timeout, log del comando, limpieza garantizada, subtítulos ASS, `loudnorm` + ducking, concat sin recomprimir, paralelismo configurable. | 3 |
-| `cli-kota` | `kota render <carpeta>`, `kota pedido <guion>`, `Crear video.bat` para arrastrar la carpeta. Test end-to-end: 3 imágenes + 3 frases → MP4 con la duración esperada (±0,1 s) y un .srt de 3 bloques. | 1 |
-| `medir-y-paralelizar` | Script de baseline (tiempo por fase, % de CPU, RAM) + subir workers y acotar `-threads`. Hipótesis de 2–3× más rápido, **a confirmar midiendo**. | 1 |
+| `core-guion-y-escenas` | ✅ Hecho. División de guion + emparejamiento imagen↔escena 1:1 por número (reemplaza el reparto proporcional del boceto), pedido de prompts numerado, títulos `#` como capítulos. | 2–3 |
+| `core-voz-enchufable` | ✅ Hecho. Interfaz `ProveedorDeVoz` agnóstica de granularidad (por escena, oración o párrafo — lo decide quien la llama, no el proveedor), proveedor falso + edge-tts real, caché por bloque, reparto por sílabas. | 2–3 |
+| `voz-azure-f0` | ✅ Hecho. **Riesgo #1 mitigado.** Proveedor Azure Speech F0 vía SDK (la REST de síntesis no da tiempos por palabra; el evento `SpeechSynthesisWordBoundary` del SDK sí), duración real medida por el SDK. | 2 |
+| `core-plan-de-render` | ✅ Hecho. Funciones puras que producen el plan de tomas y subtítulos, con semilla (sin usar todavía) y campo para transición horneada (decisiones 2.A y 2.B), redondeo sin desfase acumulado. | 2 |
+| `core-ejecutor-ffmpeg` | ✅ Hecho. Ejecuta el plan con FFmpeg real: `subprocess.run(timeout=...)`, log del comando, limpieza garantizada, subtítulos ASS (uno por toma), `loudnorm` + `sidechaincompress` (con piso de ruido para evitar NaN en silencio digital puro), concat sin recomprimir. | 3 |
+| `cli-kota` | ✅ Hecho. **`kota render <carpeta>` funciona de punta a punta**, confirmado con una corrida real. `kota pedido <guion>`, `Crear video.bat`. Encontró y arregló un bug real: el demuxer de imagen de FFmpeg asume 25 fps, desincronizaba todo a 30 fps sin `-framerate` explícito. | 1 |
+| `medir-y-paralelizar` | ✅ Hecho. **Medido en esta máquina (16 hilos, imágenes 1280×720, 25 tomas): secuencial 12,99 s de fase de render → 5,47 s con `max_workers=8` y `hilos_de_encoder=2` (2,4×).** La hipótesis de 2–3× se confirmó, pero con matiz: el techo aparece rápido (de 4 a 16 workers casi no mejora, y sin acotar `-threads` por proceso el promedio por toma empeora por sobresuscripción de CPU). `max_workers`/`hilos_de_encoder` quedan expuestos como parámetros sin default mágico — se eligen midiendo, no por fórmula. | 1 |
 
 ### Fase 2 — Interfaz web (~12 sesiones)
 

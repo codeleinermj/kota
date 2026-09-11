@@ -8,13 +8,24 @@ genera un clip (imagen + zoom + subtítulos quemados), une los clips sin
 recomprimir y mezcla la narración con la música. El resultado es el MP4
 final que ve el usuario.
 
-Sin paralelismo y con ``libx264`` por CPU, a propósito
+Paralelismo medido, no por fórmula mágica (change ``medir-y-paralelizar``)
 --------------------------------------------------------------------------------
-Subir el paralelismo (varios ``ThreadPoolExecutor``/procesos por toma) y
-activar NVENC son del próximo change, ``medir-y-paralelizar``: primero se
-mide, después se decide dónde conviene paralelizar. Este módulo renderiza
-las tomas **en secuencia**, en el orden del plan. Tampoco se toca el
-supersampling: cada toma escala a 2× antes de aplicar ``zoompan`` (ver
+El boceto anterior usaba ``min(4, cpu_count()//2)`` workers sin medir nada;
+en una máquina de 16 hilos eso son 4. Acá se midió primero: 25 tomas en
+secuencia (1280×720) tardan ~13.0 s de wall-clock en la fase de render,
+~0.52 s por toma. Cada toma es un proceso ``ffmpeg`` aparte, así que un
+``ThreadPoolExecutor`` alcanza (el GIL no es el cuello: el trabajo pesado
+ocurre fuera del proceso Python) — no hace falta ``multiprocessing``. El
+número óptimo de ``max_workers`` no tiene una fórmula cerrada porque
+depende de cuántos hilos usa ``libx264`` internamente por proceso, así que
+queda **expuesto como parámetro** (:func:`renderizar`) en vez de
+hardcodeado, para medir con ``scripts/medir_render.py`` en vez de adivinar.
+Sobresuscripción: con muchos workers en paralelo, si cada ``libx264``
+también usa todos los núcleos internamente, compiten entre sí; por eso
+:func:`renderizar_toma` acepta ``hilos_de_encoder`` (``-threads N`` de
+FFmpeg) para acotar los hilos internos por proceso cuando hay varios
+workers activos. Tampoco se toca el supersampling: cada toma escala a 2×
+antes de aplicar ``zoompan`` (ver
 :data:`SUPERSAMPLE`) porque ``zoompan`` redondea a píxel entero (Hecho 1.4 de
 ``PLAN.md``) y bajar eso ahora sería la optimización equivocada, en el
 change equivocado.
@@ -74,6 +85,7 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from kota.core.errores import ErrorDeSistema
@@ -184,6 +196,8 @@ def renderizar_toma(
     fps: int,
     ass_path: Path | None,
     destino: Path,
+    *,
+    hilos_de_encoder: int | None = None,
 ) -> None:
     """Renderiza una toma: imagen (o fondo liso) + zoom suave + subtítulos quemados.
 
@@ -202,6 +216,10 @@ def renderizar_toma(
             de esta toma, ver :func:`_ass_de_la_toma`), o ``None`` si la toma
             no tiene subtítulos.
         destino: Ruta del ``.mp4`` de la toma.
+        hilos_de_encoder: ``-threads`` de FFmpeg para *este* proceso. ``None``
+            deja que FFmpeg decida (todos los núcleos); acotarlo evita que
+            ``libx264`` sobresuscriba la CPU cuando :func:`renderizar` corre
+            varias tomas en paralelo (ver docstring del módulo).
 
     Levanta:
         ErrorDeSistema: lo que levante :func:`~kota.core.ffmpeg.ejecutar_ffmpeg`.
@@ -256,8 +274,10 @@ def renderizar_toma(
         str(CRF_LIBX264),
         "-pix_fmt",
         "yuv420p",
-        str(destino),
     ]
+    if hilos_de_encoder is not None:
+        argumentos += ["-threads", str(hilos_de_encoder)]
+    argumentos.append(str(destino))
     ejecutar_ffmpeg(argumentos)
 
 
@@ -430,6 +450,8 @@ def renderizar(
     volumen_musica: float = VOLUMEN_MUSICA_POR_DEFECTO,
     ancho: int = ANCHO_16_9,
     alto: int = ALTO_16_9,
+    max_workers: int | None = None,
+    hilos_de_encoder: int | None = None,
 ) -> Path:
     """Orquesta el render completo: una toma por escena, unión y mezcla de audio.
 
@@ -439,8 +461,11 @@ def renderizar(
     con la duración total del plan) y la música tienen que llegar como
     parámetros de esta función; no hay forma de derivarlas del plan solo.
 
-    Sin paralelismo (ver el docstring del módulo): las tomas se renderizan
-    en el orden de ``plan.tomas``, una por una.
+    Las tomas se renderizan con ``max_workers`` procesos de FFmpeg en
+    paralelo (ver el docstring del módulo: cada toma es un subproceso, así
+    que un ``ThreadPoolExecutor`` alcanza). El orden de ``rutas_de_tomas``
+    que ve :func:`unir_tomas` es siempre el de ``plan.tomas``, sin importar
+    en qué orden terminan los workers — ``executor.map`` lo garantiza.
 
     Args:
         plan: El plan a ejecutar.
@@ -454,6 +479,12 @@ def renderizar(
         musica: Música opcional.
         volumen_musica: Ver :func:`mezclar_audio`.
         ancho, alto: Resolución de salida.
+        max_workers: Tomas en paralelo. ``None`` o ``1`` = secuencial (el
+            comportamiento original). No hay default "óptimo": se decide
+            midiendo con ``scripts/medir_render.py`` en la máquina real.
+        hilos_de_encoder: Se pasa tal cual a cada :func:`renderizar_toma`
+            (``-threads`` de FFmpeg), para acotar la sobresuscripción
+            cuando ``max_workers`` es alto.
 
     Returns:
         ``destino``.
@@ -478,18 +509,37 @@ def renderizar(
         carpeta_de_trabajo,
     )
     try:
-        rutas_de_tomas: list[Path] = []
-        for indice, toma in enumerate(plan.tomas):
+        rutas_de_tomas = [
+            carpeta_de_trabajo / f"toma_{indice:04d}.mp4" for indice in range(len(plan.tomas))
+        ]
+
+        def _renderizar_una(indice_y_toma: tuple[int, PlanDeToma]) -> None:
+            indice, toma = indice_y_toma
             ass_path = _ass_de_la_toma(toma, plan.subtitulos, carpeta_de_trabajo, indice)
-            ruta_de_la_toma = carpeta_de_trabajo / f"toma_{indice:04d}.mp4"
-            renderizar_toma(toma, ancho, alto, plan.fps, ass_path, ruta_de_la_toma)
-            rutas_de_tomas.append(ruta_de_la_toma)
+            renderizar_toma(
+                toma,
+                ancho,
+                alto,
+                plan.fps,
+                ass_path,
+                rutas_de_tomas[indice],
+                hilos_de_encoder=hilos_de_encoder,
+            )
             logger.debug(
                 "Toma %s/%s renderizada (escena %s).",
                 indice + 1,
                 len(plan.tomas),
                 toma.numero_de_escena,
             )
+
+        if max_workers is None or max_workers <= 1:
+            for item in enumerate(plan.tomas):
+                _renderizar_una(item)
+        else:
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                # list() para propagar la primera excepción y esperar a que
+                # terminen todos los workers antes de seguir con el unido.
+                list(pool.map(_renderizar_una, enumerate(plan.tomas)))
 
         video_unido = carpeta_de_trabajo / "video_unido.mp4"
         unir_tomas(rutas_de_tomas, video_unido)

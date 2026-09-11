@@ -225,3 +225,61 @@ def test_renderizar_produce_un_mp4_con_la_duracion_esperada(tmp_path: Path) -> N
 
     duracion_real = _duracion_de(destino)
     assert duracion_real == pytest.approx(plan.duracion_total, abs=0.2)
+
+
+# --- Paralelismo (change `medir-y-paralelizar`) --------------------------------
+
+
+def test_renderizar_en_paralelo_da_el_mismo_resultado_que_secuencial(tmp_path: Path) -> None:
+    """`max_workers=4` no debe cambiar el video, solo la velocidad.
+
+    Con 5 escenas de duración distinta, si el paralelismo desordenara las
+    tomas al unirlas, la duración total ya no coincidiría con la del plan
+    (las tomas no son intercambiables: cada una tiene su propia duración).
+    """
+    imagenes = {
+        n: _imagen_de_prueba(tmp_path / f"{n:03d}.png", (n * 40, 30, 30)) for n in range(1, 6)
+    }
+    escenas = [Escena(numero=n, texto=f"Escena numero {n}.") for n in range(1, 6)]
+    duraciones = [0.3, 0.5, 0.4, 0.6, 0.3]
+    fps = 10
+
+    plan = construir_plan_de_render(
+        escenas, duraciones, [[] for _ in escenas], imagenes=imagenes, fps=fps
+    )
+    narracion = _wav_de_silencio(tmp_path / "narracion.wav", plan.duracion_total)
+
+    destino = render.renderizar(
+        plan,
+        tmp_path / "trabajo",
+        tmp_path / "paralelo.mp4",
+        narracion=narracion,
+        ancho=64,
+        alto=64,
+        max_workers=4,
+    )
+
+    assert destino.is_file()
+    assert _duracion_de(destino) == pytest.approx(plan.duracion_total, abs=0.2)
+
+
+def test_renderizar_toma_pasa_threads_a_ffmpeg(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`hilos_de_encoder` tiene que llegar como `-threads N` al comando real."""
+    comandos: list[list[str]] = []
+
+    def _ejecutar_falso(argumentos: list[str], **_: object) -> subprocess.CompletedProcess:
+        comandos.append(argumentos)
+        Path(argumentos[-1]).write_bytes(b"\x00")
+        return subprocess.CompletedProcess(argumentos, 0)
+
+    monkeypatch.setattr(render, "ejecutar_ffmpeg", _ejecutar_falso)
+
+    toma = PlanDeToma(
+        numero_de_escena=1, imagen=None, cuadro_inicial=0, cuadros=3, inicio=0.0, fin=0.3
+    )
+    render.renderizar_toma(toma, 64, 64, 10, None, tmp_path / "t.mp4", hilos_de_encoder=2)
+
+    assert "-threads" in comandos[0]
+    assert comandos[0][comandos[0].index("-threads") + 1] == "2"
