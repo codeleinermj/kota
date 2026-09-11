@@ -56,6 +56,12 @@ voz-azure = ["azure-cognitiveservices-speech>=1.40,<2"]
 [project.urls]
 Homepage = "https://github.com/codeleinermj/kota"
 
+# `kota render <carpeta>` / `kota pedido <guion>` (change cli-kota). El mismo
+# punto de entrada que `python -m kota`, que es la forma que usa `Crear video.bat`
+# para no depender de que el script quede en el PATH.
+[project.scripts]
+kota = "kota.cli:main"
+
 # --- src-layout -------------------------------------------------------------
 
 [tool.hatch.build.targets.wheel]

@@ -38,6 +38,22 @@ escena en vez de uno solo), que a esta escala (unas pocas KB cada uno) es
 irrelevante frente a la simplicidad de no depender de un flag de FFmpeg
 frágil.
 
+``-framerate`` en la imagen de entrada: el cuadro que faltaba a 30 fps
+--------------------------------------------------------------------------------
+Encontrado corriendo el primer render real de punta a punta (change
+``cli-kota``): el demuxer de imagen de FFmpeg asume **25 fps** si no se le dice
+otra cosa, así que ``-loop 1 -t <duración>`` generaba ``25 × duración`` cuadros
+de entrada. Con ``zoompan`` en ``d=1`` (un cuadro de salida por cuadro de
+entrada), pedir ``-frames:v`` más que eso no los inventa: a
+:data:`~kota.core.plan_de_render.FPS_POR_DEFECTO` (30) cada toma con imagen
+salía con 25/30 de los cuadros del plan —un 17% más corta— y la narración, que
+sí duraba lo planeado, quedaba corrida contra las imágenes. A ``fps=10`` (el
+que usan los tests) el bug es invisible, porque 25 cuadros de entrada alcanzan y
+sobran y ``-frames:v`` recorta el exceso: por eso hacía falta un render real
+para verlo. La salida es pasarle ``-framerate <fps>`` a la entrada para que el
+demuxer produzca cuadros al mismo ritmo que la salida; ``-frames:v`` sigue
+siendo el que fija la cantidad exacta.
+
 Rutas con espacios/paréntesis y el escape del filtergraph en Windows
 --------------------------------------------------------------------------------
 Un ``.ass`` que Kota escribe siempre bajo ``KOTA_DATOS`` puede terminar en
@@ -193,7 +209,16 @@ def renderizar_toma(
     duracion = plan_toma.cuadros / fps
 
     if plan_toma.imagen is not None:
-        entrada = ["-loop", "1", "-t", f"{duracion:.6f}", "-i", str(plan_toma.imagen)]
+        entrada = [
+            "-loop",
+            "1",
+            "-framerate",
+            str(fps),
+            "-t",
+            f"{duracion:.6f}",
+            "-i",
+            str(plan_toma.imagen),
+        ]
         filtros = [_filtro_zoom_suave(ancho, alto, fps)]
     else:
         logger.warning(

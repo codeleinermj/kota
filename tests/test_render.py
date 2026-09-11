@@ -148,6 +148,32 @@ def test_renderizar_sin_narracion_levanta_error(tmp_path: Path) -> None:
     assert excepcion.value.codigo == "narracion_requerida"
 
 
+# --- Cuadros de una toma con imagen (regresión del bug de -framerate) ----------
+
+
+def test_renderizar_toma_con_imagen_dura_los_cuadros_pedidos_a_30_fps(tmp_path: Path) -> None:
+    """Regresión: sin `-framerate` la toma salía un 17% más corta a 30 fps.
+
+    El demuxer de imagen asume 25 fps, así que `-loop 1 -t 2` daba 50 cuadros de
+    entrada y `zoompan d=1` no podía producir los 60 que pedía el plan (ver el
+    docstring de `kota.core.render`). A `fps=10` el bug no se ve, por eso este
+    test fija 30.
+    """
+    toma = PlanDeToma(
+        numero_de_escena=1,
+        imagen=_imagen_de_prueba(tmp_path / "001.png"),
+        cuadro_inicial=0,
+        cuadros=60,
+        inicio=0.0,
+        fin=2.0,
+    )
+    destino = tmp_path / "toma.mp4"
+
+    render.renderizar_toma(toma, 64, 64, 30, None, destino)
+
+    assert _duracion_de(destino) == pytest.approx(2.0, abs=0.05)
+
+
 # --- Integración de punta a punta ----------------------------------------------
 
 
