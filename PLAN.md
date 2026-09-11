@@ -196,6 +196,19 @@ Después de cada spike, un A/B mirando el resultado al lado de la referencia. Vo
 
 **Sobre el orden (decisión tuya, corregida en la sesión):** originalmente había puesto el doodle antes que la interfaz, para sacar el diferencial primero e iterar por terminal. Lo invertiste para tener `localhost` disponible desde antes, como con VideoFácil — el costo es que al entrar a la Fase 2 la edición todavía se ve genérica; se va viendo mejorar en la misma página durante la Fase 3.
 
+**Pausa: plan de pulido (interludio, no estaba en el plan original)**
+
+Después del primer video de prueba real (guion en GPT + imágenes en Flow + Kota), pediste evaluar y resolver 4 cosas antes de seguir con los spikes de arriba. Resumen:
+
+| Punto | Estado |
+|---|---|
+| Pulido visual (tosco → paleta oscura + acento rosa/magenta en gradiente, de tu referencia) | ✅ Fundamentos hechos (`fundamentos-visuales`). Falta la pasada de detalle (barra de pasos visual, íconos SVG, transiciones) — pendiente de tu revisión visual primero. |
+| Selector de voz, todas las voces en todos los idiomas | ✅ Hecho. `GET /api/voces` (catálogo real de edge-tts: 322 voces, 142 idiomas, cacheado 7 días), `Proyecto.voz_id` (esquema v4), `<select>` agrupado por idioma en el Paso 3. Confirmado con vos: edge-tts y Azure comparten el mismo catálogo (mismo motor de Microsoft), así que un solo selector sirve para los dos. |
+| El "pitido" al cambiar de escena | ✅ Apagado (`pop_activado=False` en los 2 presets). Sin rediseño planificado — se retoma solo si lo pedís. |
+| Reordenar (drag & drop) y borrar imágenes | ✅ Hecho. `GET`/`DELETE` de imágenes (resuelve también el gotcha de miniaturas al retomar un proyecto), reordenamiento por renombrado en dos fases (sin mapeo separado en el esquema), arrastrar y soltar nativo en el Paso 2. |
+
+Dos bugs reales encontrados y arreglados en el camino (no relacionados a los 4 puntos, aparecieron probando): el `amix` final de audio sin `normalize=0` atenuaba la voz con cualquier pista extra (preexistente, afectaba también a la música), y `edge-tts` no se instalaba con `Iniciar.bat` (el primer video de cualquier usuario nuevo fallaba siempre). Ver el historial de commits para el detalle completo de cada uno.
+
 ### Fase 4 — Más estilos, más control (~20 sesiones)
 
 Presets nuevos: `stickman-pintado` (#3), `minimal-gris` (#2, junto con `subtitulos-karaoke`), `cartoon-fotos` (#5, con placas de capítulo) y `webcomic` (#4) solo como animatic y solo si el spike de boil salió bien · `editor-de-escenas` (cambiar efecto y duración por escena) · `render-reanudable` · `voz-piper-externa` (modo offline) · `alineador-opcional` (subtítulos para audio propio) · `encoder-gpu-opcional` (solo si la medición lo justifica).
