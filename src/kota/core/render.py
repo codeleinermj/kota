@@ -1,0 +1,479 @@
+"""Ejecuta un :class:`~kota.core.plan_de_render.PlanDeRender` de punta a punta con FFmpeg.
+
+Qué es esta capa (change ``core-ejecutor-ffmpeg``)
+--------------------------------------------------------------------------------
+``core-plan-de-render`` decide *qué* va en cada cuadro sin tocar FFmpeg; este
+módulo lo *ejecuta*: por cada :class:`~kota.core.plan_de_render.PlanDeToma`
+genera un clip (imagen + zoom + subtítulos quemados), une los clips sin
+recomprimir y mezcla la narración con la música. El resultado es el MP4
+final que ve el usuario.
+
+Sin paralelismo y con ``libx264`` por CPU, a propósito
+--------------------------------------------------------------------------------
+Subir el paralelismo (varios ``ThreadPoolExecutor``/procesos por toma) y
+activar NVENC son del próximo change, ``medir-y-paralelizar``: primero se
+mide, después se decide dónde conviene paralelizar. Este módulo renderiza
+las tomas **en secuencia**, en el orden del plan. Tampoco se toca el
+supersampling: cada toma escala a 2× antes de aplicar ``zoompan`` (ver
+:data:`SUPERSAMPLE`) porque ``zoompan`` redondea a píxel entero (Hecho 1.4 de
+``PLAN.md``) y bajar eso ahora sería la optimización equivocada, en el
+change equivocado.
+
+Un ``.ass`` por toma, no uno global (decisión de este change, documentada acá
+porque el diseño de ``core-plan-de-render`` no la tomó por ella)
+--------------------------------------------------------------------------------
+:class:`~kota.core.plan_de_render.PlanDeRender` guarda los subtítulos con
+tiempos **absolutos** (segundos desde el inicio del video entero), pero cada
+toma se renderiza como un archivo de video independiente que, para FFmpeg,
+empieza en el cuadro 0 — el filtro ``ass=`` no tiene forma de decirle "este
+archivo arranca en el segundo 47 del video real". Dos salidas posibles:
+(a) un único ``.ass`` global y recortar/desplazar con opciones del filtro, o
+(b) un ``.ass`` chico por toma con los tiempos ya restados al ``inicio`` de
+esa toma. Se eligió (b) (:func:`_ass_de_la_toma`): el filtro ``ass=`` no
+expone una opción de desplazamiento de tiempo confiable entre versiones de
+FFmpeg, mientras que restar ``toma.inicio`` a cada :class:`PlanDeSubtitulo`
+que cae dentro de la ventana ``[inicio, fin)`` de la toma es aritmética que
+ya vive en este módulo. El costo es archivos ``.ass`` de sobra (uno por
+escena en vez de uno solo), que a esta escala (unas pocas KB cada uno) es
+irrelevante frente a la simplicidad de no depender de un flag de FFmpeg
+frágil.
+
+Rutas con espacios/paréntesis y el escape del filtergraph en Windows
+--------------------------------------------------------------------------------
+Un ``.ass`` que Kota escribe siempre bajo ``KOTA_DATOS`` puede terminar en
+una ruta con espacios (``C:\\Users\\Usuario Ejemplo\\...``) o, en el nombre
+del proyecto, con paréntesis. El filtergraph de FFmpeg usa ``:`` para separar
+opciones y ``\\`` como escape, así que una ruta de Windows tal cual
+(``C:\\...``) rompe el parseo en la primera letra de unidad. La función
+:func:`_ruta_para_filtro` reemplaza ``\\`` por ``/`` (FFmpeg acepta rutas con
+``/`` en Windows) y escapa el ``:`` restante (el de la unidad) con ``\\:``,
+y todo el resultado va entre comillas simples para que los espacios no
+partan la opción en dos. La lista de ``concat`` tiene su **propio** escapado,
+distinto (ver :func:`_ruta_para_lista_concat`): ahí el formato es
+``file 'ruta'`` y solo hace falta escapar ``\\`` y ``'`` literales, sin tocar
+``:`` ni convertir separadores.
+"""
+
+from __future__ import annotations
+
+import shutil
+from collections.abc import Sequence
+from pathlib import Path
+
+from kota.core.errores import ErrorDeSistema
+from kota.core.ffmpeg import ejecutar_ffmpeg
+from kota.core.plan_de_render import PlanDeRender, PlanDeSubtitulo, PlanDeToma
+from kota.core.registro import obtener_logger
+from kota.core.subtitulos_ass import ALTO_16_9, ANCHO_16_9, generar_ass
+
+logger = obtener_logger(__name__)
+
+SUPERSAMPLE = 2
+"""Multiplicador de resolución antes de ``zoompan`` (ver el docstring del
+módulo). ``2`` es lo que ya usaba el boceto; no se toca acá."""
+
+ZOOM_INCREMENTO_POR_CUADRO = 0.0008
+ZOOM_MAXIMO = 1.15
+"""Parámetros del único modo de movimiento de este change: "zoom suave", un
+acercamiento lineal y constante. Con ``FPS_POR_DEFECTO=30`` una toma de 5 s
+(150 cuadros) llega a zoom ×1.12: perceptible pero no mareante. Los presets
+de movimiento (pop con rebote, sacudida, cadencia a dos) son de
+``doodle-movimiento`` (Fase 3); acá alcanza un modo fijo."""
+
+COLOR_DE_RELLENO = "black"
+"""Fondo que se renderiza cuando una toma no tiene imagen
+(:attr:`~kota.core.plan_de_render.PlanDeToma.imagen` es ``None``). Elegir un
+color/placa de estilo es decisión del preset (``estilos-como-presets``,
+Fase 3); acá el mínimo indispensable es no romper el render por una imagen
+faltante, que es el escenario normal documentado en
+:mod:`kota.core.plan_de_render`."""
+
+PRESET_LIBX264 = "faster"
+CRF_LIBX264 = 20
+"""Codificación H.264 por CPU. ``faster`` (no ``medium``, el default de
+libx264) porque este change todavía no paraleliza tomas entre sí
+(``medir-y-paralelizar`` lo hace): sin eso, un preset más lento multiplica
+directamente el tiempo total de render por escena. ``crf=20`` es
+visualmente casi sin pérdida para contenido con poco detalle de alta
+frecuencia (doodle, imágenes planas) y dista del extremo "sin pérdida"
+(``crf=0``, archivos enormes) que nadie pidió."""
+
+LUFS_OBJETIVO = "-16.0"
+"""Loudness objetivo de :data:`PLAN.md` (sección "Veredictos de stack"):
+-16 LUFS es el nivel percibido como "normal" en YouTube; sin normalizar, los
+videos de Kota suenan más bajos que el resto de la plataforma."""
+
+VOLUMEN_MUSICA_POR_DEFECTO = 0.25
+"""Ganancia lineal de la música **antes** del ducking. Un valor bajo porque
+``sidechaincompress`` reduce más la música mientras hay voz, pero el nivel de
+base (silencios, pausas entre escenas) tiene que quedar de fondo, no compitiendo
+con la narración."""
+
+RUIDO_DE_PISO_AMPLITUD = 0.0005
+"""Gotcha real de FFmpeg, encontrado armando este change: ``loudnorm`` calcula
+la ganancia a partir del loudness medido de *todo* el archivo, y una narración
+de **silencio digital puro** (todos los sample en 0 — exactamente lo que
+escribe el proveedor de voz falso que usan los tests, y lo que puede pasar en
+producción con un bloque de audio realmente mudo) mide ``-inf`` LUFS.
+Con eso, tanto el modo por defecto (``linear=true``) como ``linear=false``
+calculan una ganancia ``NaN`` que el encoder AAC rechaza (``Error submitting
+audio frame to the encoder``, verificado a mano con el FFmpeg de
+``imageio-ffmpeg`` 7.1). La salida no es evitar ``loudnorm`` en ese caso —
+detectar "es silencio puro" de antemano requiere decodificar el audio antes de
+armar el filtergraph, justo el trabajo que ``ejecutar_ffmpeg`` no hace — sino
+mezclar un piso de ruido blanco **inaudible** (a esta amplitud, ~-66 dBFS)
+antes de medir: eso alcanza para que el loudness medido deje de ser ``-inf``
+sin afectar de forma perceptible una narración real."""
+
+_UNION_SIN_TOMAS = "union_sin_tomas"
+_NARRACION_REQUERIDA = "narracion_requerida"
+
+
+def _ruta_para_filtro(ruta: Path) -> str:
+    """Escapa una ruta para usarla como valor de opción dentro de un filtergraph.
+
+    Ver "Rutas con espacios/paréntesis..." en el docstring del módulo.
+    """
+    escapada = str(ruta).replace("\\", "/").replace(":", "\\:")
+    return f"'{escapada}'"
+
+
+def _ruta_para_lista_concat(ruta: Path) -> str:
+    """Escapa una ruta para una línea ``file '...'`` del demuxer ``concat``.
+
+    El demuxer ``concat`` de FFmpeg documenta que ``'`` y ``\\`` deben
+    escaparse con ``\\`` dentro de las comillas simples; a diferencia de
+    :func:`_ruta_para_filtro`, acá **no** se toca ``:`` ni se convierten los
+    separadores, porque este formato no es un filtergraph.
+    """
+    return str(ruta).replace("\\", "\\\\").replace("'", "\\'")
+
+
+def _filtro_zoom_suave(ancho: int, alto: int, fps: int) -> str:
+    """Filtergraph de video del modo "zoom suave": supersample, crop centrado, zoompan."""
+    ancho_2x, alto_2x = ancho * SUPERSAMPLE, alto * SUPERSAMPLE
+    return (
+        f"scale={ancho_2x}:{alto_2x}:force_original_aspect_ratio=increase,"
+        f"crop={ancho_2x}:{alto_2x},"
+        f"zoompan=z='min(zoom+{ZOOM_INCREMENTO_POR_CUADRO},{ZOOM_MAXIMO})':"
+        "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        f"d=1:s={ancho}x{alto}:fps={fps}"
+    )
+
+
+def renderizar_toma(
+    plan_toma: PlanDeToma,
+    ancho: int,
+    alto: int,
+    fps: int,
+    ass_path: Path | None,
+    destino: Path,
+) -> None:
+    """Renderiza una toma: imagen (o fondo liso) + zoom suave + subtítulos quemados.
+
+    No dibuja transiciones: :attr:`PlanDeToma.imagen_anterior` está en el
+    plan para que ``doodle-transiciones`` (Fase 3) lo use más adelante, pero
+    este change no lo lee. Cada toma es autocontenida.
+
+    Args:
+        plan_toma: La toma a renderizar. Si ``imagen`` es ``None`` se
+            renderiza un fondo :data:`COLOR_DE_RELLENO` liso (con un aviso
+            en el log), sin zoom.
+        ancho, alto: Resolución de salida en píxeles.
+        fps: Cuadros por segundo de salida (debe coincidir con el ``fps`` con
+            el que se calcularon los cuadros del plan).
+        ass_path: Subtítulos a quemar (ya recortados y desplazados al tiempo
+            de esta toma, ver :func:`_ass_de_la_toma`), o ``None`` si la toma
+            no tiene subtítulos.
+        destino: Ruta del ``.mp4`` de la toma.
+
+    Levanta:
+        ErrorDeSistema: lo que levante :func:`~kota.core.ffmpeg.ejecutar_ffmpeg`.
+    """
+    duracion = plan_toma.cuadros / fps
+
+    if plan_toma.imagen is not None:
+        entrada = ["-loop", "1", "-t", f"{duracion:.6f}", "-i", str(plan_toma.imagen)]
+        filtros = [_filtro_zoom_suave(ancho, alto, fps)]
+    else:
+        logger.warning(
+            "La toma de la escena %s no tiene imagen: se renderiza un fondo liso (%s).",
+            plan_toma.numero_de_escena,
+            COLOR_DE_RELLENO,
+        )
+        entrada = [
+            "-f",
+            "lavfi",
+            "-t",
+            f"{duracion:.6f}",
+            "-i",
+            f"color=c={COLOR_DE_RELLENO}:s={ancho}x{alto}:r={fps}",
+        ]
+        filtros = []
+
+    if ass_path is not None:
+        filtros.append(f"ass={_ruta_para_filtro(ass_path)}")
+
+    argumentos = [*entrada]
+    if filtros:
+        argumentos += ["-vf", ",".join(filtros)]
+    argumentos += [
+        "-frames:v",
+        str(plan_toma.cuadros),
+        "-r",
+        str(fps),
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        PRESET_LIBX264,
+        "-crf",
+        str(CRF_LIBX264),
+        "-pix_fmt",
+        "yuv420p",
+        str(destino),
+    ]
+    ejecutar_ffmpeg(argumentos)
+
+
+def unir_tomas(rutas_de_tomas: list[Path], destino: Path) -> None:
+    """Une los clips de cada toma sin recomprimir (demuxer ``concat``, ``-c copy``).
+
+    Rápido y con memoria acotada porque FFmpeg no decodifica ni recodifica un
+    solo cuadro: solo reempaqueta los flujos ya codificados. La condición es
+    que todas las tomas compartan códec, resolución y ``fps`` — que es
+    exactamente lo que garantiza que todas se generen con
+    :func:`renderizar_toma` y los mismos parámetros.
+
+    Levanta:
+        ErrorDeSistema: con ``codigo="union_sin_tomas"`` si ``rutas_de_tomas``
+            está vacío; lo que levante
+            :func:`~kota.core.ffmpeg.ejecutar_ffmpeg` si FFmpeg falla.
+    """
+    if not rutas_de_tomas:
+        raise ErrorDeSistema("No hay tomas para unir en un video.", codigo=_UNION_SIN_TOMAS)
+
+    lista = destino.parent / f"{destino.stem}_lista.txt"
+    contenido = "\n".join(f"file '{_ruta_para_lista_concat(ruta)}'" for ruta in rutas_de_tomas)
+    lista.parent.mkdir(parents=True, exist_ok=True)
+    lista.write_text(contenido, encoding="utf-8")
+    try:
+        ejecutar_ffmpeg(
+            ["-f", "concat", "-safe", "0", "-i", str(lista), "-c", "copy", str(destino)]
+        )
+    finally:
+        lista.unlink(missing_ok=True)
+
+
+def mezclar_audio(
+    video: Path,
+    narracion: Path,
+    musica: Path | None,
+    volumen_musica: float,
+    destino: Path,
+) -> None:
+    """Mezcla narración (+ música opcional, con ducking) sobre el video ya unido.
+
+    La narración siempre pasa por ``loudnorm`` (:data:`LUFS_OBJETIVO`), y antes
+    se le mezcla un piso de ruido inaudible (:data:`RUIDO_DE_PISO_AMPLITUD`,
+    ver su docstring: es la forma de evitar un ``NaN`` real de ``loudnorm``
+    con narraciones de silencio puro). Si hay música, además se le aplica
+    ``volume`` (baja de base, :data:`VOLUMEN_MUSICA_POR_DEFECTO` por defecto)
+    y ``sidechaincompress`` usando la voz como disparador: la música "cede"
+    mientras hay narración (ducking) y vuelve a su nivel en los silencios. Sin
+    música, alcanza con normalizar la narración y copiarla como pista de
+    audio del video.
+
+    Args:
+        video: El MP4 ya unido (video sin audio, ver :func:`unir_tomas`).
+        narracion: WAV/MP3 con la narración completa del video, ya con la
+            duración total del plan (la construye el llamador de
+            :func:`renderizar` concatenando el audio por escena; este
+            módulo no sabe de escenas).
+        musica: Pista de música opcional, o ``None``.
+        volumen_musica: Ganancia lineal de la música antes del ducking
+            (ignorada si ``musica`` es ``None``).
+        destino: Ruta del ``.mp4`` final.
+
+    Levanta:
+        ErrorDeSistema: lo que levante :func:`~kota.core.ffmpeg.ejecutar_ffmpeg`.
+    """
+    ruido = f"anoisesrc=color=white:amplitude={RUIDO_DE_PISO_AMPLITUD}"
+
+    def _filtro_voz_normalizada(etiqueta_salida: str) -> str:
+        """Mezcla el piso de ruido con la narración y normaliza el resultado.
+
+        ``[1:a]`` es la narración, ``[2:a]`` el piso de ruido de
+        :data:`RUIDO_DE_PISO_AMPLITUD` (ver su docstring).
+        """
+        return (
+            "[1:a][2:a]amix=inputs=2:duration=first:dropout_transition=0[pre_voz];"
+            f"[pre_voz]loudnorm=I={LUFS_OBJETIVO}:TP=-1.5:LRA=11{etiqueta_salida}"
+        )
+
+    if musica is not None:
+        filtro_audio = (
+            f"{_filtro_voz_normalizada('[voz]')};"
+            f"[3:a]volume={volumen_musica}[musica_baja];"
+            "[musica_baja][voz]sidechaincompress="
+            "threshold=0.05:ratio=8:attack=5:release=300[musica_duck];"
+            "[voz][musica_duck]amix=inputs=2:duration=first:dropout_transition=200[audio]"
+        )
+        argumentos = [
+            "-i",
+            str(video),
+            "-i",
+            str(narracion),
+            "-f",
+            "lavfi",
+            "-i",
+            ruido,
+            "-i",
+            str(musica),
+            "-filter_complex",
+            filtro_audio,
+            "-map",
+            "0:v",
+            "-map",
+            "[audio]",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(destino),
+        ]
+    else:
+        filtro_audio = _filtro_voz_normalizada("[audio]")
+        argumentos = [
+            "-i",
+            str(video),
+            "-i",
+            str(narracion),
+            "-f",
+            "lavfi",
+            "-i",
+            ruido,
+            "-filter_complex",
+            filtro_audio,
+            "-map",
+            "0:v",
+            "-map",
+            "[audio]",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(destino),
+        ]
+    ejecutar_ffmpeg(argumentos)
+
+
+def _ass_de_la_toma(
+    toma: PlanDeToma,
+    subtitulos: Sequence[PlanDeSubtitulo],
+    carpeta: Path,
+    indice: int,
+) -> Path | None:
+    """Recorta y desplaza los subtítulos que caen en ``[toma.inicio, toma.fin)``.
+
+    Ver "Un .ass por toma, no uno global" en el docstring del módulo.
+    Devuelve ``None`` (sin escribir archivo) si ninguno cae en la ventana.
+    """
+    de_la_toma = [
+        PlanDeSubtitulo(
+            texto=subtitulo.texto,
+            inicio=subtitulo.inicio - toma.inicio,
+            fin=subtitulo.fin - toma.inicio,
+        )
+        for subtitulo in subtitulos
+        if toma.inicio <= subtitulo.inicio < toma.fin
+    ]
+    if not de_la_toma:
+        return None
+    return generar_ass(de_la_toma, carpeta / f"toma_{indice:04d}.ass")
+
+
+def renderizar(
+    plan: PlanDeRender,
+    carpeta_de_trabajo: Path,
+    destino: Path,
+    *,
+    narracion: Path,
+    musica: Path | None = None,
+    volumen_musica: float = VOLUMEN_MUSICA_POR_DEFECTO,
+    ancho: int = ANCHO_16_9,
+    alto: int = ALTO_16_9,
+) -> Path:
+    """Orquesta el render completo: una toma por escena, unión y mezcla de audio.
+
+    Nota sobre la firma: ``PlanDeRender`` es deliberadamente puro (ver
+    :mod:`kota.core.plan_de_render`) y no guarda rutas de audio, así que la
+    narración final (la concatenación de los bloques de voz por escena, ya
+    con la duración total del plan) y la música tienen que llegar como
+    parámetros de esta función; no hay forma de derivarlas del plan solo.
+
+    Sin paralelismo (ver el docstring del módulo): las tomas se renderizan
+    en el orden de ``plan.tomas``, una por una.
+
+    Args:
+        plan: El plan a ejecutar.
+        carpeta_de_trabajo: Carpeta para los archivos intermedios (tomas
+            individuales, ``.ass`` por toma, video unido sin audio). Se crea
+            si no existe y **se borra siempre** al terminar, haya o no
+            error (``try``/``finally``): un render fallido no debe dejar
+            gigabytes de tomas sueltas.
+        destino: Ruta del ``.mp4`` final.
+        narracion: Audio de la narración completa (ver arriba).
+        musica: Música opcional.
+        volumen_musica: Ver :func:`mezclar_audio`.
+        ancho, alto: Resolución de salida.
+
+    Returns:
+        ``destino``.
+
+    Levanta:
+        ErrorDeSistema: con ``codigo="narracion_requerida"`` si ``narracion``
+            no existe; lo que levanten :func:`renderizar_toma`,
+            :func:`unir_tomas` o :func:`mezclar_audio`.
+    """
+    if not Path(narracion).is_file():
+        raise ErrorDeSistema(
+            "Hace falta el audio de la narración para mezclar el video.",
+            codigo=_NARRACION_REQUERIDA,
+        )
+
+    carpeta_de_trabajo = Path(carpeta_de_trabajo)
+    carpeta_de_trabajo.mkdir(parents=True, exist_ok=True)
+    logger.info(
+        "Arrancando render: %s toma(s), destino %s, carpeta de trabajo %s.",
+        len(plan.tomas),
+        destino,
+        carpeta_de_trabajo,
+    )
+    try:
+        rutas_de_tomas: list[Path] = []
+        for indice, toma in enumerate(plan.tomas):
+            ass_path = _ass_de_la_toma(toma, plan.subtitulos, carpeta_de_trabajo, indice)
+            ruta_de_la_toma = carpeta_de_trabajo / f"toma_{indice:04d}.mp4"
+            renderizar_toma(toma, ancho, alto, plan.fps, ass_path, ruta_de_la_toma)
+            rutas_de_tomas.append(ruta_de_la_toma)
+            logger.debug(
+                "Toma %s/%s renderizada (escena %s).",
+                indice + 1,
+                len(plan.tomas),
+                toma.numero_de_escena,
+            )
+
+        video_unido = carpeta_de_trabajo / "video_unido.mp4"
+        unir_tomas(rutas_de_tomas, video_unido)
+
+        destino = Path(destino)
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        mezclar_audio(video_unido, Path(narracion), musica, volumen_musica, destino)
+
+        logger.info("Render completo: %s.", destino)
+        return destino
+    finally:
+        shutil.rmtree(carpeta_de_trabajo, ignore_errors=True)

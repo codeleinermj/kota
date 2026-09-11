@@ -23,8 +23,11 @@ classifiers = [
 ]
 
 # Pydantic: modelo `Proyecto` versionado (change core-proyecto-y-esquema).
-# Flask / imageio-ffmpeg llegan en changes posteriores.
-dependencies = ["pydantic>=2.12,<3"]
+# imageio-ffmpeg: trae un binario de FFmpeg listo (con libass, loudnorm,
+# sidechaincompress, libx264 — verificado a mano) como fallback cuando no hay
+# FFmpeg en el PATH del sistema (change core-ejecutor-ffmpeg). Flask llega en
+# un change posterior.
+dependencies = ["pydantic>=2.12,<3", "imageio-ffmpeg>=0.5,<1"]
 
 [project.optional-dependencies]
 dev = [

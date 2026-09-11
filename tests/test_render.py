@@ -1,0 +1,201 @@
+"""Tests de `kota.core.render`: el ejecutor de FFmpeg de punta a punta.
+
+`test_renderizar_produce_un_mp4_con_la_duracion_esperada` es el test que
+importa de verdad: corre el pipeline completo (tomas + concat + mezcla de
+audio) con FFmpeg real sobre imágenes y audio generados al vuelo. El resto
+son tests unitarios chicos de las funciones de apoyo (escapes de rutas,
+recorte de subtítulos por toma, validaciones que no llegan a tocar FFmpeg).
+"""
+
+from __future__ import annotations
+
+import subprocess
+import wave
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from kota.core import render
+from kota.core.errores import ErrorDeSistema
+from kota.core.esquema import Escena
+from kota.core.ffmpeg import encontrar_ffmpeg
+from kota.core.plan_de_render import PlanDeSubtitulo, PlanDeToma, construir_plan_de_render
+from kota.providers.base import PalabraConTiempo
+
+# --- Helpers de test ----------------------------------------------------------
+
+
+def _imagen_de_prueba(ruta: Path, color: tuple[int, int, int] = (200, 30, 30)) -> Path:
+    """Una imagen de 4x4 (Pillow es dependencia de dev, ver `tests/caracterizacion_boceto`)."""
+    Image.new("RGB", (4, 4), color).save(ruta)
+    return ruta
+
+
+def _wav_de_silencio(ruta: Path, duracion: float, tasa: int = 8000) -> Path:
+    """WAV mono de 16 bits, silencioso, de `duracion` segundos (como `ProveedorDeVozFalso`)."""
+    marcos = max(1, round(duracion * tasa))
+    with wave.open(str(ruta), "wb") as archivo:
+        archivo.setnchannels(1)
+        archivo.setsampwidth(2)
+        archivo.setframerate(tasa)
+        archivo.writeframes(b"\x00" * marcos * 2)
+    return ruta
+
+
+def _duracion_de(ruta: Path) -> float:
+    """Duración (segundos) de un archivo de video/audio, leyendo el stderr de FFmpeg.
+
+    No hay `ffprobe` embebido en el binario de `imageio-ffmpeg` (solo `ffmpeg`),
+    así que se usa el propio `ffmpeg` con el `-loglevel` por defecto (no el
+    `error` que fuerza `kota.core.ffmpeg.ejecutar_ffmpeg`) para que la línea
+    `Duration: HH:MM:SS.cc` aparezca en stderr, y se parsea a mano.
+    """
+    resultado = subprocess.run(
+        [str(encontrar_ffmpeg()), "-i", str(ruta), "-f", "null", "-"],
+        capture_output=True,
+        timeout=30,
+    )
+    texto = resultado.stderr.decode("utf-8", errors="replace")
+    coincidencia = next(linea for linea in texto.splitlines() if "Duration:" in linea)
+    _, marca = coincidencia.split("Duration:", 1)
+    horas, minutos, segundos = marca.strip().split(",")[0].split(":")
+    return int(horas) * 3600 + int(minutos) * 60 + float(segundos)
+
+
+# --- Escapes de rutas (gotchas de Windows documentados en render.py) ----------
+
+
+def test_ruta_para_filtro_convierte_backslashes_y_escapa_los_dos_puntos() -> None:
+    escapada = render._ruta_para_filtro(Path("C:\\Users\\Usuario Ejemplo\\subs.ass"))
+
+    assert escapada == "'C\\:/Users/Usuario Ejemplo/subs.ass'"
+
+
+def test_ruta_para_lista_concat_escapa_comillas_simples_y_backslashes() -> None:
+    escapada = render._ruta_para_lista_concat(Path("C:\\videos\\toma's.mp4"))
+
+    assert escapada == "C:\\\\videos\\\\toma\\'s.mp4"
+
+
+# --- Subtítulos por toma -------------------------------------------------------
+
+
+def test_ass_de_la_toma_filtra_por_ventana_y_desplaza_al_tiempo_local(tmp_path: Path) -> None:
+    toma = PlanDeToma(
+        numero_de_escena=2,
+        imagen=None,
+        cuadro_inicial=30,
+        cuadros=30,
+        inicio=1.0,
+        fin=2.0,
+    )
+    subtitulos = [
+        PlanDeSubtitulo(texto="antes", inicio=0.0, fin=0.5),
+        PlanDeSubtitulo(texto="dentro", inicio=1.2, fin=1.7),
+        PlanDeSubtitulo(texto="despues", inicio=2.5, fin=3.0),
+    ]
+
+    ruta = render._ass_de_la_toma(toma, subtitulos, tmp_path, 0)
+
+    assert ruta is not None
+    contenido = ruta.read_text(encoding="utf-8")
+    assert "dentro" in contenido
+    assert "antes" not in contenido
+    assert "despues" not in contenido
+    # 1.2 - 1.0 = 0.2s de desplazamiento: el evento arranca cerca de t=0 de la toma.
+    assert "0:00:00.20" in contenido
+
+
+def test_ass_de_la_toma_sin_subtitulos_en_la_ventana_devuelve_none(tmp_path: Path) -> None:
+    toma = PlanDeToma(
+        numero_de_escena=1,
+        imagen=None,
+        cuadro_inicial=0,
+        cuadros=30,
+        inicio=0.0,
+        fin=1.0,
+    )
+
+    assert render._ass_de_la_toma(toma, [], tmp_path, 0) is None
+
+
+# --- Validaciones que no llegan a invocar FFmpeg -------------------------------
+
+
+def test_unir_tomas_sin_tomas_levanta_error(tmp_path: Path) -> None:
+    with pytest.raises(ErrorDeSistema) as excepcion:
+        render.unir_tomas([], tmp_path / "salida.mp4")
+
+    assert excepcion.value.codigo == "union_sin_tomas"
+
+
+def test_renderizar_sin_narracion_levanta_error(tmp_path: Path) -> None:
+    plan = construir_plan_de_render(
+        [Escena(numero=1, texto="Hola.")],
+        [1.0],
+        [[]],
+    )
+
+    with pytest.raises(ErrorDeSistema) as excepcion:
+        render.renderizar(
+            plan,
+            tmp_path / "trabajo",
+            tmp_path / "salida.mp4",
+            narracion=tmp_path / "no-existe.wav",
+        )
+
+    assert excepcion.value.codigo == "narracion_requerida"
+
+
+# --- Integración de punta a punta ----------------------------------------------
+
+
+def test_renderizar_produce_un_mp4_con_la_duracion_esperada(tmp_path: Path) -> None:
+    """El test que da confianza real: dos escenas, dos imágenes, narración -> MP4.
+
+    Usa `fps=10` y un tamaño de cuadro chico a propósito: lo que se prueba es
+    que el pipeline entero encastra (tomas -> concat -> mezcla de audio), no
+    la calidad de imagen ni la velocidad a resolución real.
+    """
+    imagenes = {
+        1: _imagen_de_prueba(tmp_path / "001.png", (200, 30, 30)),
+        2: _imagen_de_prueba(tmp_path / "002.png", (30, 30, 200)),
+    }
+    escenas = [
+        Escena(numero=1, texto="Primera escena de prueba."),
+        Escena(numero=2, texto="Segunda escena de prueba."),
+    ]
+    duraciones = [0.6, 0.8]
+    fps = 10
+    # Una palabra en la primera escena: ejercita también la quema real de
+    # subtítulos (`ass=`), no solo el filtro de zoom.
+    palabras_por_escena = [[PalabraConTiempo(texto="Hola", inicio=0.0, fin=0.3)], []]
+
+    plan = construir_plan_de_render(
+        escenas,
+        duraciones,
+        palabras_por_escena,
+        imagenes=imagenes,
+        fps=fps,
+    )
+
+    narracion = _wav_de_silencio(tmp_path / "narracion.wav", plan.duracion_total)
+    destino = tmp_path / "final.mp4"
+
+    ruta_final = render.renderizar(
+        plan,
+        tmp_path / "trabajo",
+        destino,
+        narracion=narracion,
+        ancho=64,
+        alto=64,
+    )
+
+    assert ruta_final == destino
+    assert destino.is_file()
+    assert destino.stat().st_size > 0
+    assert not (tmp_path / "trabajo").exists()  # limpieza garantizada (finally)
+
+    duracion_real = _duracion_de(destino)
+    assert duracion_real == pytest.approx(plan.duracion_total, abs=0.2)
