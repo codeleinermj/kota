@@ -3,11 +3,13 @@
  * pasos (guion, imágenes, crear). Módulo ES nativo, sin build ni framework
  * (decisión ya tomada en `PLAN.md`).
  *
- * No hay paso de "voz" todavía: el render usa la voz por defecto del
- * backend. El paso 3 sí deja elegir un preset de estilo (`<select>` de
- * `GET /api/estilos`, guardado con `POST /preset` — change
- * `conectar-presets`); "Sin preset" es el comportamiento de siempre (zoom
- * suave). Ver el docstring de `change ui-asistente`.
+ * El paso 3 deja elegir, además del botón de crear: un preset de estilo
+ * (`<select>` de `GET /api/estilos`, guardado con `POST /preset` — change
+ * `conectar-presets`; "Sin preset" es el comportamiento de siempre, zoom
+ * suave) y una voz de narración (`<select>` agrupado por idioma, de
+ * `GET /api/voces`, guardado con `POST /voz` — change
+ * `selector-de-voz-en-wizard`, plan de pulido; "Voz por defecto" es la voz
+ * de siempre de cada proveedor). Ver el docstring de `change ui-asistente`.
  */
 
 import { api, ApiError } from "./api.js";
@@ -135,6 +137,7 @@ async function entrarAlAsistente(proyecto) {
   el("campo-guion").value = proyecto.guion ?? "";
   el("campo-segundos-por-imagen").value = proyecto.segundos_por_imagen ?? 3;
   el("campo-preset").value = proyecto.preset_id ?? "";
+  el("campo-voz").value = proyecto.voz_id ?? "";
   actualizarResumenEscenas();
   actualizarBloquePedido();
   el("miniaturas").innerHTML = "";
@@ -459,6 +462,52 @@ el("campo-preset").addEventListener("change", async (evento) => {
   estado.proyecto = proyecto;
 });
 
+/** Catálogo de voces (`GET /api/voces`, change `catalogo-de-voces-edge`):
+ * ya viene ordenado por idioma del servidor, así que alcanza con abrir un
+ * `<optgroup>` nuevo cada vez que cambia el `locale`. Se llama una sola vez
+ * al arrancar — el catálogo no cambia durante la sesión (está cacheado en
+ * el servidor con su propio TTL). */
+async function cargarVoces() {
+  const voces = await conAviso(() => api.listarVoces());
+  const ayudaEl = el("ayuda-voz");
+  if (voces === undefined || voces.length === 0) {
+    ayudaEl.textContent =
+      "No se pudo cargar el catálogo de voces (¿sin conexión?). Se va a usar la voz por defecto.";
+    return;
+  }
+
+  ayudaEl.textContent =
+    "La misma voz sirve tanto para la voz gratis como para Azure (son el mismo motor de Microsoft).";
+
+  const selectEl = el("campo-voz");
+  let localeActual = null;
+  let grupoActual = null;
+  for (const voz of voces) {
+    if (voz.locale !== localeActual) {
+      localeActual = voz.locale;
+      grupoActual = document.createElement("optgroup");
+      grupoActual.label = localeActual;
+      selectEl.appendChild(grupoActual);
+    }
+    const genero = voz.genero === "Female" ? "F" : voz.genero === "Male" ? "M" : "?";
+    const opcion = document.createElement("option");
+    opcion.value = voz.id;
+    opcion.textContent = `${voz.nombre} (${genero})`;
+    grupoActual.appendChild(opcion);
+  }
+}
+
+el("campo-voz").addEventListener("change", async (evento) => {
+  // A diferencia del preset, acá sí se guarda "" (volver a la voz por
+  // defecto): `EstablecerVozRequest.voz_id` acepta texto vacío y
+  // `construir_proveedor` ya trata cualquier valor "falsy" como "sin voz
+  // elegida" (`voz_id or VOZ_POR_DEFECTO`), así que no hace falta un
+  // endpoint aparte para "deseleccionar" como sí le faltó al preset.
+  const proyecto = await conAviso(() => api.establecerVoz(estado.proyecto.id, evento.target.value));
+  if (proyecto === undefined) return;
+  estado.proyecto = proyecto;
+});
+
 function actualizarResumenFinal() {
   const cantidad = estado.proyecto.escenas.length;
   const partes = [`<p>${cantidad} escena(s) para renderizar.</p>`];
@@ -561,6 +610,7 @@ async function iniciar() {
   await conAviso(() => api.estado());
   cargarListaProyectos();
   cargarPresets();
+  cargarVoces();
 }
 
 document.addEventListener("DOMContentLoaded", () => {

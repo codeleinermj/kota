@@ -90,6 +90,13 @@ export const api = {
   establecerPreset: (idProyecto, presetId) =>
     json(`/api/proyectos/${idProyecto}/preset`, cuerpoJson({ preset_id: presetId })),
 
+  /** `GET /api/voces` (change `catalogo-de-voces-edge`): el catálogo completo,
+   * ya cacheado por el servidor — acá no hace falta ningún TTL, solo pedirlo. */
+  listarVoces: () => json("/api/voces"),
+
+  establecerVoz: (idProyecto, vozId) =>
+    json(`/api/proyectos/${idProyecto}/voz`, cuerpoJson({ voz_id: vozId })),
+
   urlDescargaPedido: (idProyecto) => `/api/proyectos/${idProyecto}/pedido?descargar=1`,
 
   subirImagenes: (idProyecto, archivos) => {
