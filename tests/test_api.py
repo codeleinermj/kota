@@ -192,6 +192,84 @@ def test_subir_imagen_mas_grande_que_el_limite_es_rechazada(kota_datos_tmp):
         assert respuesta.get_json()["codigo"] == "archivo_demasiado_grande"
 
 
+# --- GET/DELETE /api/proyectos/<id>/imagenes ---------------------------------
+# (changes `listar-imagenes-de-proyecto` / `borrar-imagenes`)
+
+
+def _subir(cliente, id_proyecto: str, nombre: str) -> None:
+    cliente.post(
+        f"/api/proyectos/{id_proyecto}/imagenes",
+        data={"imagenes": (io.BytesIO(_png_valido()), nombre)},
+        content_type="multipart/form-data",
+    )
+
+
+def test_listar_imagenes_devuelve_lo_ya_subido(cliente):
+    """El gotcha real: retomar un proyecto no mostraba nada sin esto."""
+    id_proyecto = _crear_proyecto(cliente)
+    _subir(cliente, id_proyecto, "1.png")
+    _subir(cliente, id_proyecto, "2.png")
+
+    respuesta = cliente.get(f"/api/proyectos/{id_proyecto}/imagenes")
+
+    assert respuesta.status_code == 200
+    imagenes = respuesta.get_json()["imagenes"]
+    assert [i["nombre"] for i in imagenes] == ["1.png", "2.png"]
+    assert imagenes[0]["numero_de_escena"] == 1
+    assert imagenes[0]["url"] == f"/p/{id_proyecto}/imagenes/1.png"
+
+
+def test_listar_imagenes_de_proyecto_sin_imagenes_devuelve_lista_vacia(cliente):
+    id_proyecto = _crear_proyecto(cliente)
+
+    respuesta = cliente.get(f"/api/proyectos/{id_proyecto}/imagenes")
+
+    assert respuesta.get_json()["imagenes"] == []
+
+
+def test_borrar_una_imagen_la_saca_de_la_lista(cliente):
+    id_proyecto = _crear_proyecto(cliente)
+    _subir(cliente, id_proyecto, "1.png")
+    _subir(cliente, id_proyecto, "2.png")
+
+    respuesta = cliente.delete(f"/api/proyectos/{id_proyecto}/imagenes/1.png")
+
+    assert respuesta.status_code == 200
+    assert respuesta.get_json()["borrada"] == "1.png"
+    restantes = cliente.get(f"/api/proyectos/{id_proyecto}/imagenes").get_json()["imagenes"]
+    assert [i["nombre"] for i in restantes] == ["2.png"]
+
+
+def test_borrar_imagen_inexistente_da_404(cliente):
+    id_proyecto = _crear_proyecto(cliente)
+
+    respuesta = cliente.delete(f"/api/proyectos/{id_proyecto}/imagenes/no-existe.png")
+
+    assert respuesta.status_code == 404
+    assert respuesta.get_json()["codigo"] == "imagen_inexistente"
+
+
+def test_borrar_imagen_con_traversal_en_el_nombre_es_rechazado(cliente):
+    id_proyecto = _crear_proyecto(cliente)
+    _subir(cliente, id_proyecto, "1.png")
+
+    respuesta = cliente.delete(f"/api/proyectos/{id_proyecto}/imagenes/..%2F..%2Fproyecto.json")
+
+    assert respuesta.status_code in (400, 404)
+
+
+def test_borrar_todas_las_imagenes_vacia_la_carpeta(cliente):
+    id_proyecto = _crear_proyecto(cliente)
+    _subir(cliente, id_proyecto, "1.png")
+    _subir(cliente, id_proyecto, "2.png")
+
+    respuesta = cliente.delete(f"/api/proyectos/{id_proyecto}/imagenes")
+
+    assert respuesta.status_code == 200
+    assert sorted(respuesta.get_json()["borradas"]) == ["1.png", "2.png"]
+    assert cliente.get(f"/api/proyectos/{id_proyecto}/imagenes").get_json()["imagenes"] == []
+
+
 # --- /p/<id>/<ruta> -----------------------------------------------------------
 
 

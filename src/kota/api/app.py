@@ -80,7 +80,7 @@ from kota.cli import VOCES_DISPONIBLES, VOZ_EDGE, construir_proveedor
 from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 from kota.core.escenas import aplicar_division
 from kota.core.ffmpeg import encontrar_ffmpeg
-from kota.core.imagenes import emparejar_por_numero, listar_imagenes
+from kota.core.imagenes import emparejar_por_numero, listar_imagenes, numero_de_escena_en_nombre
 from kota.core.pedido import ESTILO_POR_DEFECTO, FORMATO_POR_DEFECTO, texto_del_pedido
 from kota.core.plan_de_render import FPS_POR_DEFECTO
 from kota.core.proyecto import cargar, carpeta_de_proyecto, crear, guardar, listar
@@ -119,6 +119,8 @@ _CODIGOS_A_STATUS: dict[str, int] = {
     "proyecto_inexistente": 404,
     "trabajo_inexistente": 404,
     "preset_no_encontrado": 404,
+    "imagen_inexistente": 404,
+    "nombre_de_imagen_invalido": 400,
 }
 """Códigos de :class:`ErrorDeUsuario` que no son un 400 genérico. Todo lo que
 no está acá cae en 400: es el status correcto para casi todo error de
@@ -381,6 +383,55 @@ def _registrar_rutas(app: Flask, registro_de_trabajos: RegistroDeTrabajos) -> No
             }
         )
 
+    @app.get("/api/proyectos/<id_proyecto>/imagenes")
+    def listar_imagenes_del_proyecto(id_proyecto: str) -> Response:
+        """Lo ya subido de ``id_proyecto`` (change ``listar-imagenes-de-proyecto``).
+
+        Resuelve el gotcha ya documentado en ``app.js``: hoy el frontend solo
+        conoce las miniaturas subidas en la sesión actual del navegador —
+        retomar un proyecto con imágenes ya guardadas no mostraba nada. Es
+        también el prerequisito de ``borrar-imagenes``/``reordenar-imagenes``:
+        no se puede gestionar lo que no se puede ver.
+        """
+        carpeta_de_imagenes = carpeta_de_proyecto(id_proyecto) / NOMBRE_CARPETA_DE_IMAGENES
+        return jsonify(
+            {
+                "imagenes": [
+                    {
+                        "nombre": archivo.name,
+                        "numero_de_escena": numero_de_escena_en_nombre(archivo.name),
+                        "url": f"/p/{id_proyecto}/{NOMBRE_CARPETA_DE_IMAGENES}/{archivo.name}",
+                    }
+                    for archivo in listar_imagenes(carpeta_de_imagenes)
+                ]
+            }
+        )
+
+    @app.delete("/api/proyectos/<id_proyecto>/imagenes/<nombre>")
+    def borrar_una_imagen(id_proyecto: str, nombre: str) -> Response:
+        """Borra una imagen puntual (change ``borrar-imagenes``)."""
+        ruta = _ruta_de_imagen_segura(id_proyecto, nombre)
+        if not ruta.is_file():
+            raise ErrorDeUsuario(
+                f"La imagen «{nombre}» no existe en este proyecto.",
+                codigo="imagen_inexistente",
+            )
+        ruta.unlink()
+        return jsonify({"borrada": nombre})
+
+    @app.delete("/api/proyectos/<id_proyecto>/imagenes")
+    def borrar_todas_las_imagenes(id_proyecto: str) -> Response:
+        """Vacía la carpeta de imágenes del proyecto (change ``borrar-imagenes``).
+
+        Destructivo y sin backup — la confirmación es responsabilidad del
+        frontend antes de llamar a esta ruta.
+        """
+        carpeta_de_imagenes = carpeta_de_proyecto(id_proyecto) / NOMBRE_CARPETA_DE_IMAGENES
+        archivos = listar_imagenes(carpeta_de_imagenes)
+        for archivo in archivos:
+            archivo.unlink()
+        return jsonify({"borradas": [archivo.name for archivo in archivos]})
+
     @app.post("/api/proyectos/<id_proyecto>/crear")
     def crear_render(id_proyecto: str) -> tuple[Response, int]:
         """Lanza un render en un hilo de background y devuelve el id del trabajo.
@@ -494,6 +545,27 @@ def _modulo_instalado(nombre_del_modulo: str) -> bool:
         return importlib.util.find_spec(nombre_del_modulo) is not None
     except ModuleNotFoundError:
         return False
+
+
+def _ruta_de_imagen_segura(id_proyecto: str, nombre: str) -> Path:
+    """Resuelve ``nombre`` dentro de la carpeta de imágenes de ``id_proyecto``, sin escaparse.
+
+    ``carpeta_de_proyecto`` ya valida ``id_proyecto`` con regex (cierra el
+    traversal por ese lado). Acá se cierra por el lado de ``nombre``: en vez
+    de confiar en que no tenga ``../``, se resuelve la ruta final y se
+    verifica que siga siendo descendiente de la carpeta de imágenes —mismo
+    espíritu que ``safe_join`` de Werkzeug, que ya usa
+    :func:`servir_archivo_de_proyecto`, pero acá hace falta a mano porque el
+    borrado no pasa por ``send_from_directory``.
+    """
+    carpeta_de_imagenes = (carpeta_de_proyecto(id_proyecto) / NOMBRE_CARPETA_DE_IMAGENES).resolve()
+    ruta = (carpeta_de_imagenes / nombre).resolve()
+    if carpeta_de_imagenes not in ruta.parents:
+        raise ErrorDeUsuario(
+            f"«{nombre}» no es un nombre de imagen válido.",
+            codigo="nombre_de_imagen_invalido",
+        )
+    return ruta
 
 
 def _es_imagen_valida(datos: bytes) -> bool:
