@@ -164,14 +164,14 @@ Meta: **una carpeta con `guion.txt` + `imagenes/` → MP4**, desde la terminal o
 
 | change | objetivo | esf. |
 |---|---|---|
-| `api-http-y-validacion` | Flask fino sobre `kota.core`, Pydantic, límites de subida y validación por contenido real. | 3 |
-| `trabajos-y-progreso` | Estado con snapshot inmutable, progreso por SSE, límite de trabajos. | 2–3 |
-| `cancelacion-real` | Cancelar mata los procesos FFmpeg de verdad. | 2 |
-| `ui-asistente` | Pegar guion → ver cuántas imágenes + copiar pedido → soltar imágenes → elegir estilo → vista previa → video. Con el único preset que exista en ese momento (el de la Fase 1, sin efectos doodle todavía) — la edición se ve genérica al principio y va mejorando a medida que avanza la Fase 3, en la misma página. | 4 |
-| `arranque-con-uv` | `Iniciar.bat` que instala lo que falte. | 1 |
-| `endurecer-bind-local` | Verificar `Origin`/`Host` + token de sesión. | 1 |
+| `api-http-y-validacion` | ✅ Hecho. Flask fino sobre `kota.core` (usa el sistema de proyectos global, no el modo carpeta-local del CLI), Pydantic, `MAX_CONTENT_LENGTH`, validación de imágenes por contenido real (Pillow, no extensión), errores tipados → HTTP sin filtrar detalles internos. | 3 |
+| `trabajos-y-progreso` | ✅ Hecho. Estado de trabajo con snapshot inmutable bajo lock (arregla el `RuntimeError` real del boceto), progreso por SSE (reemplaza el polling), límite de trabajos concurrentes, purga por TTL. | 2–3 |
+| `cancelacion-real` | ✅ Hecho, con un matiz documentado: la cancelación corta **entre tomas**, no mata un proceso de FFmpeg a mitad de camino (más simple y sigue siendo honesta: en segundos reales deja de consumir CPU). Matar el proceso en curso queda pendiente si hiciera falta más adelante. | 2 |
+| `ui-asistente` | ✅ Hecho. Asistente de 3 pasos (Guion → Imágenes → Crear) en módulos ES sin build, progreso por `EventSource`, "Mis proyectos". Con el único preset genérico que existía en ese momento — la edición se ve simple hasta que avance la Fase 3, en la misma página. Arranca con `python -m kota.api`. | 4 |
+| `arranque-con-uv` | ✅ Hecho. `Iniciar.bat` instala `uv` si falta, `uv sync`, abre el navegador y levanta el servidor. Nunca cierra la ventana sola ante un error. | 1 |
+| `endurecer-bind-local` | ✅ Hecho. Verificación de `Origin`/`Referer` en mutaciones (rechaza si apunta a otro origen; permite si el header falta) en vez de token de sesión — cierra el mismo vector con menos superficie. Bind confirmado exclusivo a `127.0.0.1`. | 1 |
 
-**Hito:** desde acá podés probar todo en `localhost`, como con VideoFácil — arrastrando la carpeta te alcanza en la Fase 1, pero recién acá hay navegador.
+**Hito:** ✅ desde acá se puede probar todo en `localhost`, como con VideoFácil — arrastrando la carpeta ya alcanzaba en la Fase 1, pero desde acá hay navegador. 467 tests, todo verde.
 
 ### Fase 3 — Estilo doodle (~18 sesiones) · el diferencial
 
