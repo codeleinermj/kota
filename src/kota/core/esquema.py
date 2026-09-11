@@ -72,7 +72,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SEGUNDOS_POR_IMAGEN_POR_DEFECTO = 3.0
 """Segundos de narración que cubre cada imagen (y por lo tanto cada escena).
@@ -206,12 +206,13 @@ class Escena(BaseModel):
 
 
 class Proyecto(BaseModel):
-    """Esquema v2 del proyecto: el esqueleto de v1 más guion y escenas.
+    """Esquema v4 del proyecto: el esqueleto de v1 más guion/escenas (v2),
+    preset de edición (v3) y voz de la narración (v4).
 
-    v2 no asume que es la forma final — asume que hay migración. Los campos
-    de v1 (``schema_version``, ``id``, ``nombre``, ``creado``) no cambian;
-    los cuatro campos nuevos tienen default, así que un proyecto recién
-    creado es válido sin mencionarlos.
+    Cada versión no asume que es la forma final — asume que hay migración.
+    Los campos de v1 (``schema_version``, ``id``, ``nombre``, ``creado``) no
+    cambian; todos los campos agregados después tienen default, así que un
+    proyecto recién creado es válido sin mencionarlos.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -234,6 +235,20 @@ class Proyecto(BaseModel):
     validación vive en la capa que sí conoce ambos —
     ``POST /api/proyectos/<id>/preset`` en :mod:`kota.api.app`— justo antes
     de llamar a :func:`kota.core.proyecto.guardar`."""
+    voz_id: str | None = None
+    """Id de la voz elegida (change ``proyecto-voz-id-v4``, plan de
+    pulido), o ``None`` (sin elegir: cada proveedor usa su propia voz por
+    defecto — el comportamiento de siempre). Mismo criterio que
+    ``preset_id``: no se valida acá contra el catálogo de voces (este módulo
+    no conoce la capa de proveedores — respeta la misma frontera que ya
+    protege ``preset_id`` frente al catálogo de estilos) — y a propósito
+    **tampoco** se bloquea el guardado si el catálogo nunca se pudo poblar
+    (sin red, sin caché): es texto libre para quien sintetiza la voz, así
+    que una voz "inválida" recién se nota al renderizar, con un error claro
+    — no al guardar la elección. Deliberadamente **no** vive en ``Preset``:
+    la voz es narración, no estilo de edición (movimiento, subtítulos,
+    textura, sonidos) — la misma separación que ya se mantiene en toda la
+    Fase 3."""
 
     @field_validator("id", mode="before")
     @classmethod
@@ -358,4 +373,19 @@ def _migrar_v2_a_v3(datos: dict) -> dict:
     migrado = dict(datos)
     migrado["schema_version"] = 3
     migrado["preset_id"] = None
+    return migrado
+
+
+@registrar_migracion(desde=3)
+def _migrar_v3_a_v4(datos: dict) -> dict:
+    """Migra un proyecto v3 a v4: agrega ``voz_id=None`` (change ``proyecto-voz-id-v4``).
+
+    Misma "migración más aburrida posible" que ``_migrar_v2_a_v3``: ``None``
+    es exactamente el comportamiento de render que ya tenía cualquier
+    proyecto v3 (la voz por defecto de cada proveedor), así que migrar no
+    cambia nada observable hasta que alguien elija una voz explícitamente.
+    """
+    migrado = dict(datos)
+    migrado["schema_version"] = 4
+    migrado["voz_id"] = None
     return migrado

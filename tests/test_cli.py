@@ -88,6 +88,38 @@ def _duracion_de(ruta: Path) -> float:
     return int(horas) * 3600 + int(minutos) * 60 + float(segundos)
 
 
+# --- construir_proveedor (change `proyecto-voz-id-v4`) -----------------------
+
+
+def test_construir_proveedor_edge_usa_el_voz_id_pedido() -> None:
+    proveedor = cli.construir_proveedor(cli.VOZ_EDGE, voz_id="es-MX-DaliaNeural")
+
+    assert proveedor.voz == "es-MX-DaliaNeural"
+
+
+def test_construir_proveedor_edge_sin_voz_id_usa_el_default() -> None:
+    from kota.providers.edge_tts import VOZ_POR_DEFECTO
+
+    proveedor = cli.construir_proveedor(cli.VOZ_EDGE, voz_id=None)
+
+    assert proveedor.voz == VOZ_POR_DEFECTO
+
+
+def test_construir_proveedor_azure_usa_el_voz_id_pedido() -> None:
+    proveedor = cli.construir_proveedor(cli.VOZ_AZURE, voz_id="es-CO-GonzaloNeural")
+
+    assert proveedor.voz == "es-CO-GonzaloNeural"
+
+
+def test_construir_proveedor_falso_ignora_el_voz_id() -> None:
+    """El proveedor falso no sintetiza una voz real: pedirle una no debe romper nada."""
+    proveedor = cli.construir_proveedor(cli.VOZ_FALSA, voz_id="cualquier-cosa")
+
+    from kota.providers.falso import ProveedorDeVozFalso
+
+    assert isinstance(proveedor, ProveedorDeVozFalso)
+
+
 # --- kota pedido ---------------------------------------------------------------
 
 

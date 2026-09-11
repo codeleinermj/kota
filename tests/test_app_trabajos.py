@@ -18,6 +18,7 @@ from flask.testing import FlaskClient
 from PIL import Image
 
 from kota.api.app import crear_app
+from kota.cli import construir_proveedor as _construir_proveedor_real
 from kota.core.render import MODO_POP_Y_ZOOM
 from kota.estilos.catalogo import ID_STICKMAN_DOODLE
 
@@ -197,6 +198,73 @@ def test_crear_sin_preset_pasa_ajustes_de_movimiento_none(
     assert eventos[-1]["fase"] == "completado"
     assert len(llamadas) == 1
     assert llamadas[0]["ajustes_de_movimiento"] is None
+
+
+# --- Proyecto.voz_id -> construir_proveedor (change `proyecto-voz-id-v4`) -----
+
+
+def test_voz_id_del_proyecto_llega_al_proveedor_construido(
+    app: Flask, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """El riesgo real de este change: se podía construir el selector entero
+    y que `voz_id` no tuviera ningún efecto si no se conectaba hasta acá —
+    un bug silencioso, invisible en la UI. Este test intercepta
+    `construir_proveedor` (no `renderizar`, que es un paso después) para
+    confirmar que el `voz_id` guardado en el proyecto llega tal cual."""
+    client = app.test_client()
+    id_proyecto = _crear_proyecto_listo_para_renderizar(client)
+    respuesta = client.post(
+        f"/api/proyectos/{id_proyecto}/voz", json={"voz_id": "es-MX-DaliaNeural"}
+    )
+    assert respuesta.status_code == 200
+    assert respuesta.get_json()["voz_id"] == "es-MX-DaliaNeural"
+
+    llamadas: list[dict[str, object]] = []
+    original = _construir_proveedor_real
+
+    def _construir_proveedor_espia(nombre, **kwargs):
+        llamadas.append({"nombre": nombre, **kwargs})
+        return original(nombre, **kwargs)
+
+    monkeypatch.setattr("kota.api.app.construir_proveedor", _construir_proveedor_espia)
+
+    client.post(
+        f"/api/proyectos/{id_proyecto}/crear",
+        json={"voz": "falso", "fps": 10, "ancho": 64, "alto": 64},
+    )
+    stream = client.get(f"/api/proyectos/{id_proyecto}/progreso")
+    _eventos_del_stream(stream.get_data(as_text=True))
+
+    assert len(llamadas) == 1
+    assert llamadas[0]["voz_id"] == "es-MX-DaliaNeural"
+
+
+def test_sin_voz_id_construir_proveedor_recibe_none(
+    app: Flask, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regresión: sin `voz_id` elegido (el default), sigue pasando `None` —
+    el comportamiento de siempre (la voz por defecto de cada proveedor)."""
+    client = app.test_client()
+    id_proyecto = _crear_proyecto_listo_para_renderizar(client)
+
+    llamadas: list[dict[str, object]] = []
+    original = _construir_proveedor_real
+
+    def _construir_proveedor_espia(nombre, **kwargs):
+        llamadas.append({"nombre": nombre, **kwargs})
+        return original(nombre, **kwargs)
+
+    monkeypatch.setattr("kota.api.app.construir_proveedor", _construir_proveedor_espia)
+
+    client.post(
+        f"/api/proyectos/{id_proyecto}/crear",
+        json={"voz": "falso", "fps": 10, "ancho": 64, "alto": 64},
+    )
+    stream = client.get(f"/api/proyectos/{id_proyecto}/progreso")
+    _eventos_del_stream(stream.get_data(as_text=True))
+
+    assert len(llamadas) == 1
+    assert llamadas[0]["voz_id"] is None
 
 
 def test_cada_app_tiene_su_propio_registro_de_trabajos(kota_datos_tmp: Path) -> None:

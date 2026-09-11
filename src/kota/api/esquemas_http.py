@@ -82,6 +82,20 @@ class ReordenarImagenesRequest(BaseModel):
     orden: list[str]
 
 
+class EstablecerVozRequest(BaseModel):
+    """Cuerpo de ``POST /api/proyectos/<id>/voz`` (change ``proyecto-voz-id-v4``).
+
+    A diferencia de :class:`EstablecerPresetRequest`, la ruta que consume
+    esto NO valida ``voz_id`` contra el catálogo (ver el docstring de
+    ``Proyecto.voz_id``): es texto libre para el proveedor, a propósito, para
+    no bloquear el guardado si el catálogo nunca se pudo poblar.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    voz_id: str
+
+
 class EstablecerPresetRequest(BaseModel):
     """Cuerpo de ``POST /api/proyectos/<id>/preset`` (change ``conectar-presets``).
 

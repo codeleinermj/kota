@@ -446,33 +446,40 @@ def _avisar_de_las_imagenes(
         informar(f"Aviso: estas imágenes no corresponden a ninguna escena: {nombres}.")
 
 
-def _proveedor_por_defecto() -> ProveedorDeVoz:
+def _proveedor_por_defecto(voz_id: str | None = None) -> ProveedorDeVoz:
     """Instancia el proveedor de voz gratuito (``edge-tts``).
 
     El import es local para que importar :mod:`kota.cli` —por ejemplo desde un
     test que inyecta el proveedor falso— no arrastre el módulo de la voz real.
     """
-    from kota.providers.edge_tts import ProveedorDeVozEdge
+    from kota.providers.edge_tts import VOZ_POR_DEFECTO, ProveedorDeVozEdge
 
-    return ProveedorDeVozEdge()
+    return ProveedorDeVozEdge(voz=voz_id or VOZ_POR_DEFECTO)
 
 
-def construir_proveedor(nombre: str) -> ProveedorDeVoz:
+def construir_proveedor(nombre: str, *, voz_id: str | None = None) -> ProveedorDeVoz:
     """Devuelve el proveedor de voz que pidió ``--voz``.
 
     ``falso`` está expuesto a propósito: es la forma de probar el recorrido
     completo sin red ni claves (lo usa la verificación manual de este change),
     y produce un video con silencio en vez de narración.
+
+    Args:
+        nombre: ``VOZ_EDGE``/``VOZ_AZURE``/``VOZ_FALSA``.
+        voz_id: Id de voz elegido (change ``proyecto-voz-id-v4``, ``Proyecto.voz_id``),
+            o ``None`` para la voz por defecto de cada proveedor. Se ignora
+            para ``VOZ_FALSA`` (el proveedor falso no sintetiza una voz real,
+            no tiene sentido pedirle una en particular).
     """
     if nombre == VOZ_FALSA:
         from kota.providers.falso import ProveedorDeVozFalso
 
         return ProveedorDeVozFalso()
     if nombre == VOZ_AZURE:
-        from kota.providers.azure_tts import ProveedorDeVozAzure
+        from kota.providers.azure_tts import VOZ_POR_DEFECTO, ProveedorDeVozAzure
 
-        return ProveedorDeVozAzure()
-    return _proveedor_por_defecto()
+        return ProveedorDeVozAzure(voz=voz_id or VOZ_POR_DEFECTO)
+    return _proveedor_por_defecto(voz_id)
 
 
 # --- Orquestación de `kota pedido` -------------------------------------------

@@ -296,16 +296,16 @@ def test_proyecto_solo_con_campos_de_v1_obtiene_los_defaults_de_v2() -> None:
 # --- v2: migración 1 -> 2 ----------------------------------------------------
 
 
-def test_schema_version_es_3() -> None:
-    assert SCHEMA_VERSION == 3
+def test_schema_version_es_4() -> None:
+    assert SCHEMA_VERSION == 4
 
 
 def test_migracion_1_a_2_esta_registrada_en_el_registro_global() -> None:
     assert 1 in esquema._MIGRACIONES
 
 
-def test_migrar_fixture_v1_da_v3_con_todos_los_defaults(proyecto_v1_datos: dict) -> None:
-    """`migrar()` sin `version_objetivo` encadena 1->2->3: el fixture v1 termina en v3."""
+def test_migrar_fixture_v1_da_v4_con_todos_los_defaults(proyecto_v1_datos: dict) -> None:
+    """`migrar()` sin `version_objetivo` encadena 1->2->3->4: el fixture v1 termina en v4."""
     migrado = migrar(proyecto_v1_datos)
 
     assert migrado["schema_version"] == SCHEMA_VERSION
@@ -314,6 +314,7 @@ def test_migrar_fixture_v1_da_v3_con_todos_los_defaults(proyecto_v1_datos: dict)
     assert migrado["segundos_por_imagen"] == SEGUNDOS_POR_IMAGEN_POR_DEFECTO
     assert migrado["pedido_generado_en"] is None
     assert migrado["preset_id"] is None
+    assert migrado["voz_id"] is None
 
 
 def test_migrar_fixture_v1_no_toca_los_campos_de_v1(proyecto_v1_datos: dict) -> None:
@@ -333,6 +334,7 @@ def test_proyecto_construido_desde_el_fixture_migrado_es_valido(proyecto_v1_dato
     assert proyecto.id == "a1b2c3d4"
     assert proyecto.escenas == []
     assert proyecto.preset_id is None
+    assert proyecto.voz_id is None
 
 
 # --- v3: migración 2 -> 3 (change `conectar-presets`) ------------------------
@@ -357,7 +359,7 @@ def test_migrar_v2_a_v3_agrega_preset_id_none() -> None:
         "pedido_generado_en": None,
     }
 
-    migrado = migrar(datos_v2)
+    migrado = migrar(datos_v2, version_objetivo=3)
 
     assert migrado["schema_version"] == 3
     assert migrado["preset_id"] is None
@@ -369,3 +371,41 @@ def test_proyecto_con_preset_id_valido_se_construye() -> None:
     proyecto = _proyecto(preset_id="stickman-doodle")
 
     assert proyecto.preset_id == "stickman-doodle"
+
+
+# --- v4: migración 3 -> 4 (change `proyecto-voz-id-v4`) -----------------------
+
+
+def test_migracion_3_a_4_esta_registrada_en_el_registro_global() -> None:
+    assert 3 in esquema._MIGRACIONES
+
+
+def test_migrar_v3_a_v4_agrega_voz_id_none() -> None:
+    """Un proyecto v3 (sin `voz_id`, del schema anterior a este change) migra
+    con `voz_id=None`: sin voz elegida, exactamente el comportamiento de
+    antes de `proyecto-voz-id-v4` (cada proveedor usa su propia voz por
+    defecto)."""
+    datos_v3 = {
+        "schema_version": 3,
+        "id": "a1b2c3d4",
+        "nombre": "Proyecto viejo de la v3",
+        "creado": "2026-03-01T14:22:05.123000Z",
+        "guion": "",
+        "segundos_por_imagen": SEGUNDOS_POR_IMAGEN_POR_DEFECTO,
+        "escenas": [],
+        "pedido_generado_en": None,
+        "preset_id": None,
+    }
+
+    migrado = migrar(datos_v3)
+
+    assert migrado["schema_version"] == 4
+    assert migrado["voz_id"] is None
+    proyecto = Proyecto(**migrado)
+    assert proyecto.voz_id is None
+
+
+def test_proyecto_con_voz_id_valido_se_construye() -> None:
+    proyecto = _proyecto(voz_id="es-MX-DaliaNeural")
+
+    assert proyecto.voz_id == "es-MX-DaliaNeural"

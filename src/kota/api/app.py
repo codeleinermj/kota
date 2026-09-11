@@ -70,6 +70,7 @@ from kota.api.esquemas_http import (
     CrearProyectoRequest,
     CrearRenderRequest,
     EstablecerPresetRequest,
+    EstablecerVozRequest,
     GuardarGuionRequest,
     ReordenarImagenesRequest,
 )
@@ -355,6 +356,22 @@ def _registrar_rutas(app: Flask, registro_de_trabajos: RegistroDeTrabajos) -> No
         guardar(actualizado)
         return jsonify(actualizado.model_dump(mode="json"))
 
+    @app.post("/api/proyectos/<id_proyecto>/voz")
+    def establecer_voz(id_proyecto: str) -> Response:
+        """Elige la voz de la narración del proyecto (change ``proyecto-voz-id-v4``).
+
+        A diferencia de :func:`establecer_preset`, NO valida ``voz_id``
+        contra el catálogo de voces antes de guardar — ver el docstring de
+        :attr:`~kota.core.esquema.Proyecto.voz_id` y de
+        :class:`~kota.api.esquemas_http.EstablecerVozRequest` para el
+        porqué: una voz "inválida" se nota al renderizar, no al elegirla.
+        """
+        datos = _cuerpo_json(EstablecerVozRequest)
+        proyecto = cargar(id_proyecto)
+        actualizado = proyecto.model_copy(update={"voz_id": datos.voz_id})
+        guardar(actualizado)
+        return jsonify(actualizado.model_dump(mode="json"))
+
     @app.get("/api/proyectos/<id_proyecto>/pedido")
     def obtener_pedido(id_proyecto: str) -> Response:
         proyecto = cargar(id_proyecto)
@@ -501,7 +518,7 @@ def _registrar_rutas(app: Flask, registro_de_trabajos: RegistroDeTrabajos) -> No
                 codigo="proyecto_sin_escenas",
             )
 
-        proveedor = construir_proveedor(datos.voz or VOZ_EDGE)
+        proveedor = construir_proveedor(datos.voz or VOZ_EDGE, voz_id=proyecto.voz_id)
         trabajo = registro_de_trabajos.crear(id_proyecto)
 
         hilo = threading.Thread(
