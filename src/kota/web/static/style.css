@@ -412,15 +412,43 @@ label.ancho {
   transition: width 0.2s ease;
 }
 
+.fila-miniaturas-cabecera {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--espacio-3);
+  margin-top: var(--espacio-3);
+}
+
+.fila-miniaturas-cabecera p {
+  margin: 0;
+}
+
 .grid-miniaturas {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
   gap: var(--espacio-2);
-  margin-top: var(--espacio-3);
+  margin-top: var(--espacio-2);
 }
 
 .grid-miniaturas figure {
   margin: 0;
+  position: relative;
+  cursor: grab;
+  transition:
+    opacity 0.15s ease,
+    outline-color 0.12s ease;
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  border-radius: var(--radio-sm);
+}
+
+.grid-miniaturas figure.arrastrando {
+  opacity: 0.4;
+}
+
+.grid-miniaturas figure.destino-de-arrastre {
+  outline-color: var(--acento-1);
 }
 
 .grid-miniaturas img {
@@ -430,6 +458,43 @@ label.ancho {
   border-radius: var(--radio-sm);
   border: 1px solid var(--borde);
   display: block;
+  pointer-events: none; /* el drag agarra la <figure>, no la <img> */
+}
+
+.grid-miniaturas .numero-de-escena {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  line-height: 1.4;
+}
+
+.grid-miniaturas .btn-borrar-imagen {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  border: none;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  font-size: 0.9rem;
+}
+
+.grid-miniaturas .btn-borrar-imagen:hover {
+  background: var(--peligro);
 }
 
 /* --- Paso 3: crear -------------------------------------------------- */

@@ -9,6 +9,7 @@ división de guion ni el emparejamiento de imágenes en detalle.
 from __future__ import annotations
 
 import io
+import shutil
 from pathlib import Path
 
 import pytest
@@ -268,6 +269,83 @@ def test_borrar_todas_las_imagenes_vacia_la_carpeta(cliente):
     assert respuesta.status_code == 200
     assert sorted(respuesta.get_json()["borradas"]) == ["1.png", "2.png"]
     assert cliente.get(f"/api/proyectos/{id_proyecto}/imagenes").get_json()["imagenes"] == []
+
+
+# --- POST /api/proyectos/<id>/imagenes/orden (change `reordenar-imagenes-drag-and-drop`) ---
+
+
+def test_reordenar_imagenes_renombra_segun_el_orden_pedido(cliente):
+    id_proyecto = _crear_proyecto(cliente)
+    _subir(cliente, id_proyecto, "1.png")
+    _subir(cliente, id_proyecto, "2.png")
+    _subir(cliente, id_proyecto, "3.png")
+
+    respuesta = cliente.post(
+        f"/api/proyectos/{id_proyecto}/imagenes/orden",
+        json={"orden": ["3.png", "1.png", "2.png"]},
+    )
+
+    assert respuesta.status_code == 200
+    assert respuesta.get_json()["orden"] == ["001.png", "002.png", "003.png"]
+    imagenes = cliente.get(f"/api/proyectos/{id_proyecto}/imagenes").get_json()["imagenes"]
+    assert [i["nombre"] for i in imagenes] == ["001.png", "002.png", "003.png"]
+    # La que era "3.png" pasó a la posición 1 → sigue siendo la misma imagen.
+    assert cliente.get(f"/p/{id_proyecto}/imagenes/001.png").data == _png_valido()
+
+
+def test_reordenar_con_un_nombre_inexistente_no_toca_nada(cliente):
+    id_proyecto = _crear_proyecto(cliente)
+    _subir(cliente, id_proyecto, "1.png")
+
+    respuesta = cliente.post(
+        f"/api/proyectos/{id_proyecto}/imagenes/orden",
+        json={"orden": ["1.png", "no-existe.png"]},
+    )
+
+    assert respuesta.status_code == 404
+    # Nada se renombró: la validación corre ANTES de tocar cualquier archivo.
+    imagenes = cliente.get(f"/api/proyectos/{id_proyecto}/imagenes").get_json()["imagenes"]
+    assert [i["nombre"] for i in imagenes] == ["1.png"]
+
+
+def test_reordenar_imagenes_no_pierde_archivos_si_falla_a_mitad_de_camino(cliente, monkeypatch):
+    """El renombrado de dos fases: si la copia de la segunda imagen falla,
+    la primera (ya copiada a un temporal) no debe perderse, y los originales
+    tienen que seguir intactos — nunca menos imágenes que las que había."""
+    id_proyecto = _crear_proyecto(cliente)
+    _subir(cliente, id_proyecto, "1.png")
+    _subir(cliente, id_proyecto, "2.png")
+
+    llamadas = 0
+    original = shutil.copy2
+
+    def _copy2_que_falla_la_segunda_vez(origen, destino):
+        nonlocal llamadas
+        llamadas += 1
+        if llamadas == 2:
+            raise OSError("disco lleno (simulado)")
+        return original(origen, destino)
+
+    monkeypatch.setattr("kota.api.app.shutil.copy2", _copy2_que_falla_la_segunda_vez)
+
+    respuesta = cliente.post(
+        f"/api/proyectos/{id_proyecto}/imagenes/orden",
+        json={"orden": ["1.png", "2.png"]},
+    )
+
+    assert respuesta.status_code == 500
+    assert respuesta.get_json()["codigo"] == "reordenar_imagenes_fallido"
+    imagenes = cliente.get(f"/api/proyectos/{id_proyecto}/imagenes").get_json()["imagenes"]
+    assert sorted(i["nombre"] for i in imagenes) == ["1.png", "2.png"]
+    # Sin temporales huérfanos.
+    carpeta = _carpeta_de_imagenes_de(cliente, id_proyecto)
+    assert not list(carpeta.glob(".__reorder_*"))
+
+
+def _carpeta_de_imagenes_de(cliente, id_proyecto: str) -> Path:
+    from kota.core.proyecto import carpeta_de_proyecto
+
+    return carpeta_de_proyecto(id_proyecto) / "imagenes"
 
 
 # --- /p/<id>/<ruta> -----------------------------------------------------------

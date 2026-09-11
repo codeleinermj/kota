@@ -98,6 +98,26 @@ export const api = {
     return json(`/api/proyectos/${idProyecto}/imagenes`, { method: "POST", body: formulario });
   },
 
+  /** `GET /imagenes` (change `listar-imagenes-de-proyecto`): lo ya subido de
+   * un proyecto. Reemplaza el gotcha de arriba — se llama al abrir/retomar
+   * un proyecto, no solo tras subir. */
+  listarImagenes: (idProyecto) => json(`/api/proyectos/${idProyecto}/imagenes`),
+
+  borrarImagen: (idProyecto, nombre) =>
+    solicitar(`/api/proyectos/${idProyecto}/imagenes/${encodeURIComponent(nombre)}`, {
+      method: "DELETE",
+    }).then((respuesta) => respuesta.json()),
+
+  borrarTodasLasImagenes: (idProyecto) =>
+    solicitar(`/api/proyectos/${idProyecto}/imagenes`, { method: "DELETE" }).then((respuesta) =>
+      respuesta.json()
+    ),
+
+  /** `POST /imagenes/orden` (change `reordenar-imagenes-drag-and-drop`):
+   * `orden` es la lista de nombres actuales, en el orden final deseado. */
+  reordenarImagenes: (idProyecto, orden) =>
+    json(`/api/proyectos/${idProyecto}/imagenes/orden`, cuerpoJson({ orden })),
+
   crearRender: (idProyecto) => json(`/api/proyectos/${idProyecto}/crear`, cuerpoJson({})),
 
   cancelarRender: (idProyecto) =>

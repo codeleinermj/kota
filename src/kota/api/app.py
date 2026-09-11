@@ -54,7 +54,9 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import shutil
 import threading
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -69,6 +71,7 @@ from kota.api.esquemas_http import (
     CrearRenderRequest,
     EstablecerPresetRequest,
     GuardarGuionRequest,
+    ReordenarImagenesRequest,
 )
 from kota.api.trabajos import (
     LIMITE_DE_TRABAJOS_CONCURRENTES_POR_DEFECTO,
@@ -432,6 +435,33 @@ def _registrar_rutas(app: Flask, registro_de_trabajos: RegistroDeTrabajos) -> No
             archivo.unlink()
         return jsonify({"borradas": [archivo.name for archivo in archivos]})
 
+    @app.post("/api/proyectos/<id_proyecto>/imagenes/orden")
+    def reordenar_imagenes(id_proyecto: str) -> Response:
+        """Reordena las imágenes de ``id_proyecto`` (change ``reordenar-imagenes-drag-and-drop``).
+
+        No agrega un mapeo separado en ``Proyecto``: renombra los archivos
+        para que el número que cada uno declara en su nombre refleje el
+        orden final pedido (posición 0 de ``orden`` → escena 1, ...) — reusa
+        :func:`~kota.core.imagenes.emparejar_por_numero` tal cual está, sin
+        crear una segunda fuente de verdad (nombre de archivo + mapeo) que se
+        podría desincronizar. Ver :func:`_renombrar_por_orden` para el
+        renombrado en sí (dos fases, para que un fallo a mitad de camino no
+        pierda ningún archivo).
+        """
+        datos = _cuerpo_json(ReordenarImagenesRequest)
+        carpeta_de_imagenes = carpeta_de_proyecto(id_proyecto) / NOMBRE_CARPETA_DE_IMAGENES
+
+        rutas_en_orden = [_ruta_de_imagen_segura(id_proyecto, nombre) for nombre in datos.orden]
+        for ruta, nombre in zip(rutas_en_orden, datos.orden, strict=True):
+            if not ruta.is_file():
+                raise ErrorDeUsuario(
+                    f"La imagen «{nombre}» no existe en este proyecto.",
+                    codigo="imagen_inexistente",
+                )
+
+        nombres_finales = _renombrar_por_orden(carpeta_de_imagenes, rutas_en_orden)
+        return jsonify({"orden": nombres_finales})
+
     @app.post("/api/proyectos/<id_proyecto>/crear")
     def crear_render(id_proyecto: str) -> tuple[Response, int]:
         """Lanza un render en un hilo de background y devuelve el id del trabajo.
@@ -566,6 +596,61 @@ def _ruta_de_imagen_segura(id_proyecto: str, nombre: str) -> Path:
             codigo="nombre_de_imagen_invalido",
         )
     return ruta
+
+
+def _renombrar_por_orden(carpeta_de_imagenes: Path, rutas_en_orden: list[Path]) -> list[str]:
+    """Renombra ``rutas_en_orden`` a ``NNN{ext}`` según su posición, en dos fases.
+
+    Fase 1 — **copia** (no mueve) cada archivo a un nombre temporal único
+    (``.__reorder_<uuid>.ext``) en la misma carpeta. Si algo falla acá,
+    ningún original se tocó: se borran los temporales ya creados y se
+    propaga el error tal cual.
+
+    Fase 2 — solo si las copias de la fase 1 terminaron **todas** bien: se
+    borran los originales y se renombra cada temporal a su nombre final
+    (posición 0 → ``001.ext``, ...). ``os.rename``/``Path.rename`` es
+    atómico dentro del mismo volumen, así que el riesgo real acá es mínimo
+    (mismo disco, milisegundos) — pero si algo falla a mitad de la fase 2,
+    puede quedar un estado parcial; por eso la ruta que llama a esta función
+    siempre debería relistar las imágenes después, no confiar en lo que
+    tenía en memoria antes de reordenar.
+
+    Asume que ``rutas_en_orden`` es la lista **completa** de imágenes a
+    reordenar (lo que manda el frontend tras un `GET /imagenes` fresco): un
+    archivo que exista en la carpeta pero no esté en la lista no se toca, y
+    si su nombre actual coincide con uno de los nombres finales generados
+    acá, puede colisionar — caso no soportado, documentado en vez de
+    silenciado.
+    """
+    temporales: list[tuple[Path, str]] = []
+    try:
+        for ruta in rutas_en_orden:
+            temporal = carpeta_de_imagenes / f".__reorder_{uuid.uuid4().hex}{ruta.suffix}"
+            shutil.copy2(ruta, temporal)
+            temporales.append((temporal, ruta.suffix))
+    except OSError as excepcion_original:
+        for temporal, _ in temporales:
+            temporal.unlink(missing_ok=True)
+        raise ErrorDeSistema(
+            "No se pudo reordenar las imágenes (falló al copiar un archivo).",
+            codigo="reordenar_imagenes_fallido",
+        ) from excepcion_original
+
+    # Dos pasadas, no una: si se borrara el original y se renombrara su
+    # temporal en la misma iteración, la posición 1 podría pisar el archivo
+    # de la posición 3 mientras esa todavía no se procesó (ej. el original
+    # de la posición 3 ya se llama "001.png" antes de reordenar). Borrar
+    # TODOS los originales primero, y recién después renombrar TODOS los
+    # temporales, evita esa colisión a mitad de camino.
+    for ruta_original in rutas_en_orden:
+        ruta_original.unlink(missing_ok=True)
+
+    nombres_finales: list[str] = []
+    for indice, (temporal, extension) in enumerate(temporales, start=1):
+        nombre_final = f"{indice:03d}{extension}"
+        temporal.rename(carpeta_de_imagenes / nombre_final)
+        nombres_finales.append(nombre_final)
+    return nombres_finales
 
 
 def _es_imagen_valida(datos: bytes) -> bool:

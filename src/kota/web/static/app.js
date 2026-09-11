@@ -123,7 +123,7 @@ function mostrarVistaProyectos() {
 
 // --- Wizard: entrar / navegar entre pasos ---------------------------------
 
-function entrarAlAsistente(proyecto) {
+async function entrarAlAsistente(proyecto) {
   estado.proyecto = proyecto;
   estado.imagenesGuardadas = [];
   estado.escenasSinImagen = [];
@@ -144,6 +144,26 @@ function entrarAlAsistente(proyecto) {
   el("caja-resultado").hidden = true;
 
   irAPaso(1);
+  await cargarImagenesDelProyecto();
+}
+
+/** `GET /imagenes` (change `listar-imagenes-de-proyecto`): trae lo ya
+ * subido al abrir/retomar un proyecto — antes de este change, un proyecto
+ * retomado no mostraba ninguna miniatura vieja (gotcha ya documentado). */
+async function cargarImagenesDelProyecto() {
+  const respuesta = await conAviso(() => api.listarImagenes(estado.proyecto.id));
+  if (respuesta === undefined) return;
+
+  estado.imagenesGuardadas = respuesta.imagenes.map((imagen) => imagen.nombre);
+  const numerosConImagen = new Set(
+    respuesta.imagenes.map((imagen) => imagen.numero_de_escena).filter((n) => n !== null)
+  );
+  estado.escenasSinImagen = estado.proyecto.escenas
+    .map((escena) => escena.numero)
+    .filter((numero) => !numerosConImagen.has(numero));
+
+  actualizarMiniaturas();
+  actualizarAvisoDeFaltantes();
 }
 
 document.querySelectorAll("[data-ir]").forEach((boton) => {
@@ -276,24 +296,127 @@ async function subirArchivos(archivos) {
       : `${subidas} imagen(es) subida(s).`;
 }
 
+let indiceArrastrado = null;
+/** Índice (en `estado.imagenesGuardadas`) de la miniatura que se está
+ * arrastrando. Variable de módulo, no `dataTransfer`: reordenar es dentro
+ * de la misma página, así que no hace falta serializar nada — más simple
+ * y sin los casos borde de parsear `dataTransfer` en `dragover`. */
+
 function actualizarMiniaturas() {
   const contenedor = el("miniaturas");
   contenedor.innerHTML = "";
-  // Solo se pueden mostrar las imágenes subidas en esta sesión: la API no
-  // expone un listado de las imágenes ya guardadas de un proyecto retomado
-  // (gotcha conocido, ver `api.js`). Retomar un proyecto con imágenes viejas
-  // no rompe nada — el emparejamiento sigue siendo correcto al renderizar —
-  // pero las miniaturas de antes no se recuperan solas.
-  for (const nombre of estado.imagenesGuardadas) {
+  el("btn-borrar-todas-imagenes").hidden = estado.imagenesGuardadas.length === 0;
+
+  estado.imagenesGuardadas.forEach((nombre, indice) => {
     const figura = document.createElement("figure");
+    figura.draggable = true;
+    figura.dataset.indice = String(indice);
+
     const img = document.createElement("img");
     img.src = api.urlImagen(estado.proyecto.id, nombre);
     img.alt = nombre;
     img.loading = "lazy";
     figura.appendChild(img);
+
+    const numero = numeroDeEscenaEnNombre(nombre);
+    if (numero !== null) {
+      const etiqueta = document.createElement("span");
+      etiqueta.className = "numero-de-escena";
+      etiqueta.textContent = numero;
+      figura.appendChild(etiqueta);
+    }
+
+    const btnBorrar = document.createElement("button");
+    btnBorrar.type = "button";
+    btnBorrar.className = "btn-borrar-imagen";
+    btnBorrar.title = "Borrar esta imagen";
+    btnBorrar.setAttribute("aria-label", `Borrar ${nombre}`);
+    btnBorrar.textContent = "✕";
+    btnBorrar.addEventListener("click", (evento) => {
+      evento.stopPropagation();
+      borrarUnaImagen(nombre);
+    });
+    figura.appendChild(btnBorrar);
+
+    registrarArrastreDeMiniatura(figura, indice);
     contenedor.appendChild(figura);
-  }
+  });
 }
+
+/** Lectura aproximada, solo para la etiqueta visual — el número real que
+ * cuenta al renderizar lo calcula el backend (`numero_de_escena_en_nombre`
+ * en `kota.core.imagenes`); acá alcanza con no romper si el patrón no
+ * matchea nada (`null`, y la etiqueta simplemente no se muestra). */
+function numeroDeEscenaEnNombre(nombre) {
+  const coincidencia = nombre.match(/(\d+)/);
+  if (!coincidencia) return null;
+  const numero = Number(coincidencia[1]);
+  return numero > 0 ? numero : null;
+}
+
+function registrarArrastreDeMiniatura(figura, indice) {
+  figura.addEventListener("dragstart", () => {
+    indiceArrastrado = indice;
+    figura.classList.add("arrastrando");
+  });
+  figura.addEventListener("dragend", () => {
+    figura.classList.remove("arrastrando");
+    document
+      .querySelectorAll(".grid-miniaturas .destino-de-arrastre")
+      .forEach((el) => el.classList.remove("destino-de-arrastre"));
+  });
+  figura.addEventListener("dragover", (evento) => {
+    evento.preventDefault(); // necesario para que `drop` dispare
+    if (indiceArrastrado === null || indiceArrastrado === indice) return;
+    figura.classList.add("destino-de-arrastre");
+  });
+  figura.addEventListener("dragleave", () => {
+    figura.classList.remove("destino-de-arrastre");
+  });
+  figura.addEventListener("drop", async (evento) => {
+    evento.preventDefault();
+    figura.classList.remove("destino-de-arrastre");
+    if (indiceArrastrado === null || indiceArrastrado === indice) return;
+    await moverImagen(indiceArrastrado, indice);
+    indiceArrastrado = null;
+  });
+}
+
+/** Mueve la imagen de `desde` a `hasta` en memoria, repinta al toque
+ * (respuesta visual inmediata) y recién después le pide al servidor que
+ * renombre los archivos — si falla, se resincroniza con lo que hay de
+ * verdad en el servidor en vez de confiar en el estado optimista. */
+async function moverImagen(desde, hasta) {
+  const copia = [...estado.imagenesGuardadas];
+  const [movida] = copia.splice(desde, 1);
+  copia.splice(hasta, 0, movida);
+  estado.imagenesGuardadas = copia;
+  actualizarMiniaturas();
+
+  const resultado = await conAviso(() => api.reordenarImagenes(estado.proyecto.id, copia));
+  if (resultado === undefined) {
+    await cargarImagenesDelProyecto(); // resincronizar con el servidor
+    return;
+  }
+  estado.imagenesGuardadas = resultado.orden;
+  actualizarMiniaturas();
+}
+
+async function borrarUnaImagen(nombre) {
+  const resultado = await conAviso(() => api.borrarImagen(estado.proyecto.id, nombre));
+  if (resultado === undefined) return;
+  await cargarImagenesDelProyecto();
+}
+
+el("btn-borrar-todas-imagenes").addEventListener("click", async () => {
+  const cantidad = estado.imagenesGuardadas.length;
+  if (!confirm(`¿Borrar las ${cantidad} imagen(es) de este proyecto? No se puede deshacer.`)) {
+    return;
+  }
+  const resultado = await conAviso(() => api.borrarTodasLasImagenes(estado.proyecto.id));
+  if (resultado === undefined) return;
+  await cargarImagenesDelProyecto();
+});
 
 function actualizarAvisoDeFaltantes() {
   const avisoFaltantesEl = el("escenas-sin-imagen");

@@ -65,6 +65,23 @@ class CrearRenderRequest(BaseModel):
     alto: int | None = None
 
 
+class ReordenarImagenesRequest(BaseModel):
+    """Cuerpo de ``POST /api/proyectos/<id>/imagenes/orden``.
+
+    Change ``reordenar-imagenes-drag-and-drop``.
+
+    ``orden`` es la lista de nombres de archivo **ya existentes** en la
+    carpeta de imágenes del proyecto, en el orden final deseado (posición 0
+    → escena 1, posición 1 → escena 2, ...). Que cada nombre exista de
+    verdad y no se escape de la carpeta es una regla de negocio/seguridad,
+    no de forma — se valida en la ruta (mismo criterio que ``preset_id``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    orden: list[str]
+
+
 class EstablecerPresetRequest(BaseModel):
     """Cuerpo de ``POST /api/proyectos/<id>/preset`` (change ``conectar-presets``).
 
