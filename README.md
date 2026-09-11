@@ -2,8 +2,9 @@
 
 Editor automático de video doodle: a partir de un guion y unas imágenes, produce un MP4.
 
-> **Estado: en construcción.** Este repo todavía no tiene nada ejecutable — solo el
-> andamiaje (paquete, lint, tests, licencia). El roadmap completo está en
+> **Estado: en construcción.** Ya hay un asistente web funcional (Fase 2) y un
+> `kota render` por CLI (Fase 1); falta el estilo doodle final (Fase 3) y el
+> empaquetado para distribución (Fase 5). El roadmap completo está en
 > [`PLAN.md`](PLAN.md) y el boceto original en [`docs/boceto-v0.1.md`](docs/boceto-v0.1.md).
 
 ## Instalación
@@ -23,10 +24,20 @@ pip install -e ".[dev]"
 
 ## Uso
 
-Todavía no hay CLI ni servidor. Por ahora solo se verifica que el paquete importa:
+### Usuario final (Windows, sin Python instalado)
+
+Descargá el repo y hacé doble clic en **`Iniciar.bat`**: instala `uv` si hace
+falta, instala las dependencias, levanta el asistente web en `localhost` y
+abre el navegador solo. Cerrá la ventana para apagar el servidor.
+
+### Desarrollo (CLI)
 
 ```bash
-python -c "import kota"
+# asistente web (Flask, en 127.0.0.1:5000)
+uv run python -m kota.api
+
+# o por línea de comandos, sin interfaz
+uv run kota render <carpeta-del-proyecto>
 ```
 
 ## Desarrollo
