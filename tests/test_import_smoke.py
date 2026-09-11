@@ -20,6 +20,9 @@ DEPENDENCIAS_PERMITIDAS = {
     "guion": {"esquema", "errores", "registro"},
     "imagenes": {"esquema", "errores", "registro"},
     "pedido": {"esquema", "errores", "registro"},
+    # El plan de render también es puro: no conoce a los proveedores de voz (las
+    # palabras con tiempos entran como un `Protocol` estructural) ni a FFmpeg.
+    "plan_de_render": {"esquema", "errores", "registro"},
     # `escenas` es la única capa que orquesta las puras sobre un `Proyecto`.
     # No importa `proyecto`: escribir el JSON es tarea del llamador.
     "escenas": {"esquema", "errores", "registro", "guion", "imagenes", "pedido"},
