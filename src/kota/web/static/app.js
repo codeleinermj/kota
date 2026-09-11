@@ -355,12 +355,27 @@ el("btn-crear").addEventListener("click", async () => {
   el("caja-resultado").hidden = true;
   el("caja-progreso").hidden = false;
   el("btn-crear").disabled = true;
+  el("btn-cancelar").disabled = false; // por si quedó deshabilitado de un cancelar previo
   actualizarBarraDeProgreso(resultado);
   escucharProgreso();
 });
 
 el("btn-cancelar").addEventListener("click", async () => {
-  await conAviso(() => api.cancelarRender(estado.proyecto.id));
+  // Aviso inmediato, antes de esperar la respuesta del servidor: matar el
+  // proceso de FFmpeg tarda unos segundos (ver `render.py`, TIMEOUT_POR_TOMA),
+  // y sin esto la pantalla se queda mostrando el mismo mensaje de progreso
+  // de antes — como si el clic no hubiera hecho nada. El SSE (`escucharProgreso`)
+  // va a pisar este texto en cuanto llegue la confirmación real.
+  const btnCancelar = el("btn-cancelar");
+  btnCancelar.disabled = true;
+  el("texto-progreso").textContent = "Cancelando… deteniendo el proceso, esto tarda unos segundos.";
+
+  const resultado = await conAviso(() => api.cancelarRender(estado.proyecto.id));
+  if (resultado === undefined) {
+    // Falló el pedido de cancelar (ej. ya no había nada que cancelar):
+    // reactivar el botón, no dejarlo inutilizable para siempre.
+    btnCancelar.disabled = false;
+  }
 });
 
 function escucharProgreso() {

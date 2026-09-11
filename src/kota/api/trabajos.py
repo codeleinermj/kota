@@ -236,7 +236,9 @@ class RegistroDeTrabajos:
             existente = self._trabajos.get(id_proyecto)
             if existente is not None and not existente.terminado():
                 raise ErrorDeUsuario(
-                    f"El proyecto «{id_proyecto}» ya tiene un render en curso.",
+                    "Este proyecto ya tiene un render en curso (o terminando de "
+                    "cancelarse). Esperá a que termine para crear uno nuevo — "
+                    "suele tardar solo unos segundos más.",
                     codigo="render_en_curso",
                 )
 
