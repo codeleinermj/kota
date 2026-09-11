@@ -1,0 +1,99 @@
+"""Catálogo de presets: los dos primeros estilos doodle de Fase 3.
+
+Qué presets trae este change (tabla de ``PLAN.md``, sección de referencias)
+--------------------------------------------------------------------------------
+``estilos-como-presets`` define la forma del preset y el intérprete; los
+presets concretos que incluye son los dos marcados "Alta prioridad" en
+``PLAN.md``:
+
+- ``stickman-doodle`` — "Stickman doodle sobre blanco", el primero (como el
+  reel de referencia). Ritmo ~3 s por imagen.
+- ``doodle-amarillo`` — "Doodle amarillo con mascota" (referencia: un canal de dibujo). ``PLAN.md`` da un rango de 3–5 s; se eligió **4** (el punto
+  medio) porque no hay todavía evidencia (un spike de Fase 3) que diga si
+  conviene más cerca de un extremo, y 4 no favorece ninguno de los dos sin
+  motivo.
+
+El texto de ``estilo_de_imagen`` de ambos se portó tal cual del boceto
+(``videofacil/motor/estilos.py``, ``ESTILOS["stickman_doodle"]`` y
+``ESTILOS["doodle_amarillo"]``): es texto ya afinado a mano contra un
+generador de imágenes real, y reescribirlo "prolijo" arriesgaría perder el
+matiz que lo hace funcionar. Los otros cuatro estilos del boceto
+(``minimal_gris``, ``stickman_pintado``, ``webcomic``, ``cartoon_fotos``) y el
+modo ``libre`` no se portan en este change: ``PLAN.md`` solo marca los dos de
+arriba como prioridad alta para Fase 3; agregar el resto es barato después
+—una entrada más en :data:`_PRESETS`— y agregarlos ahora sin necesidad
+infla el change sin validar nada nuevo del formato.
+
+Por qué un ``dict`` de módulo y no, por ejemplo, leer de un directorio de
+archivos
+--------------------------------------------------------------------------------
+Mismo argumento que en :mod:`kota.estilos.preset`: con dos presets fijos que
+define Kota (no el usuario), un ``dict`` a nivel de módulo es lo más simple
+que funciona y lo más fácil de leer para revisar los datos exactos que
+contiene. Si más adelante el catálogo crece o necesita presets definidos por
+el usuario, :func:`listar_presets`/:func:`obtener_preset` ya son la interfaz
+estable detrás de la que se puede cambiar el almacenamiento sin tocar a
+quien los llama.
+
+Qué **no** hace este módulo: no persiste "qué preset eligió cada proyecto".
+:class:`~kota.core.esquema.Proyecto` no gana un campo nuevo en este change
+—agregar ``preset_id`` a un modelo versionado es una decisión de esquema con
+su propia migración, y ese wiring (elegir preset en la UI, guardarlo, usarlo
+al pedir prompts y al render) es del alcance de ``doodle-movimiento``, que sí
+necesita que el proyecto recuerde el preset entre pasos del asistente.
+"""
+
+from __future__ import annotations
+
+from kota.core.errores import ErrorDeUsuario
+from kota.estilos.preset import Preset
+
+ID_STICKMAN_DOODLE = "stickman-doodle"
+ID_DOODLE_AMARILLO = "doodle-amarillo"
+
+_PRESETS: dict[str, Preset] = {
+    ID_STICKMAN_DOODLE: Preset(
+        id=ID_STICKMAN_DOODLE,
+        nombre="Stickman doodle sobre blanco",
+        estilo_de_imagen=(
+            "simple hand-drawn doodle illustration, a cute stick figure character with a big "
+            "round white head, dot eyes and thin black line limbs, flat pastel colors, clean "
+            "plain white background, educational explainer style"
+        ),
+        segundos_por_imagen=3.0,
+    ),
+    ID_DOODLE_AMARILLO: Preset(
+        id=ID_DOODLE_AMARILLO,
+        nombre="Doodle amarillo con mascota",
+        estilo_de_imagen=(
+            "hand-drawn doodle illustration, thin black ink outlines, flat muted colors, plain "
+            "mustard-yellow background, lots of empty space, a cute kid mascot with curly "
+            "orange hair and freckles on the left side, small hand-lettered uppercase labels "
+            "in Spanish"
+        ),
+        segundos_por_imagen=4.0,
+    ),
+}
+
+
+def listar_presets() -> list[Preset]:
+    """Los presets del catálogo, en el orden en que se declararon."""
+    return list(_PRESETS.values())
+
+
+def obtener_preset(id_preset: str) -> Preset:
+    """El preset con ``id == id_preset``.
+
+    Levanta:
+        ErrorDeUsuario: con ``codigo="preset_no_encontrado"`` si no existe
+            —mismo criterio que el resto del dominio (ver
+            :mod:`kota.core.errores`): elegir un preset que no está es algo
+            que quien llama puede corregir, no una falla del sistema.
+    """
+    preset = _PRESETS.get(id_preset)
+    if preset is None:
+        raise ErrorDeUsuario(
+            f"No existe el preset «{id_preset}».",
+            codigo="preset_no_encontrado",
+        )
+    return preset
