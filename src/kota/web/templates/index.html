@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kota — Asistente</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="barra">
+  <div class="marca">Kota</div>
+  <div class="acciones-barra">
+    <button id="btn-mis-proyectos" class="btn fantasma">Mis proyectos</button>
+  </div>
+</header>
+
+<div id="aviso" class="aviso" role="alert" hidden></div>
+
+<main>
+  <!-- Pantalla: Mis proyectos -->
+  <section id="vista-proyectos" class="vista">
+    <h1>Mis proyectos</h1>
+    <form id="form-nuevo-proyecto" class="fila">
+      <label class="ancho">
+        Nombre del video nuevo
+        <input id="nombre-nuevo-proyecto" type="text" placeholder="Ej: Historia de Roma" required>
+      </label>
+      <button type="submit" class="btn primario">Nuevo proyecto</button>
+    </form>
+    <p id="proyectos-vacio" class="ayuda" hidden>Todavía no creaste ningún proyecto.</p>
+    <ul id="lista-proyectos" class="lista-proyectos"></ul>
+  </section>
+
+  <!-- Pantalla: Asistente (4 pasos) -->
+  <section id="vista-asistente" class="vista" hidden>
+    <h1 id="titulo-proyecto"></h1>
+
+    <nav class="pasos">
+      <button type="button" data-paso="1" class="paso"><span>1</span> Guion</button>
+      <button type="button" data-paso="2" class="paso"><span>2</span> Imágenes</button>
+      <button type="button" data-paso="3" class="paso"><span>3</span> Crear</button>
+    </nav>
+
+    <!-- Paso 1: Guion -->
+    <section id="paso-1" class="panel">
+      <h2>1. Guion</h2>
+      <p class="ayuda">
+        Pegá el texto completo del video. Kota lo divide en escenas; cada escena necesita
+        una imagen.
+      </p>
+      <textarea id="campo-guion" rows="12" placeholder="Pegá acá el guion completo..."></textarea>
+      <div class="fila">
+        <label>
+          Segundos por imagen
+          <input id="campo-segundos-por-imagen" type="number" min="0.5" max="60" step="0.5" value="3">
+        </label>
+        <button id="btn-dividir" class="btn primario">Dividir en escenas</button>
+      </div>
+      <p id="resumen-escenas" class="ayuda"></p>
+
+      <div id="bloque-pedido" class="tarjeta" hidden>
+        <h3>Pedido de prompts</h3>
+        <p class="ayuda">
+          Copiá este texto y pegalo en tu generador de imágenes preferido (GPT, Google Flow,
+          etc.); te va a dar un prompt numerado por escena.
+        </p>
+        <div class="fila">
+          <button id="btn-copiar-pedido" class="btn">Copiar pedido</button>
+          <a id="lnk-descargar-pedido" class="btn fantasma" href="#">Descargar .txt</a>
+        </div>
+      </div>
+
+      <div class="navegar">
+        <button type="button" class="btn primario" data-ir="2">Siguiente: imágenes →</button>
+      </div>
+    </section>
+
+    <!-- Paso 2: Imágenes -->
+    <section id="paso-2" class="panel" hidden>
+      <h2>2. Imágenes</h2>
+      <p class="ayuda">
+        Subí una imagen por escena. Kota empareja cada imagen con su escena por el número que
+        tenga en el nombre de archivo (por ejemplo <code>047.png</code> o
+        <code>escena_47.png</code>).
+      </p>
+      <div id="zona-arrastrar" class="zona" tabindex="0">
+        <div><b>Arrastrá tus imágenes acá</b> o hacé clic para elegirlas</div>
+        <div class="suave">PNG, JPG o WEBP — se suben en tandas de 20</div>
+        <input id="campo-imagenes" type="file" accept="image/*" multiple hidden>
+      </div>
+      <p id="estado-subida" class="ayuda"></p>
+      <div id="progreso-subida" class="progreso" hidden><div id="barra-subida"></div></div>
+      <p id="escenas-sin-imagen" class="alerta" hidden></p>
+      <div id="miniaturas" class="grid-miniaturas"></div>
+
+      <div class="navegar">
+        <button type="button" class="btn fantasma" data-ir="1">← Volver</button>
+        <button type="button" class="btn primario" data-ir="3">Siguiente: crear →</button>
+      </div>
+    </section>
+
+    <!-- Paso 3: Crear -->
+    <section id="paso-3" class="panel" hidden>
+      <h2>3. Crear video</h2>
+      <div id="resumen-final" class="tarjeta"></div>
+
+      <div class="fila">
+        <button id="btn-crear" class="btn primario grande">Crear video</button>
+      </div>
+
+      <div id="caja-progreso" class="tarjeta" hidden>
+        <div class="progreso"><div id="barra-progreso"></div></div>
+        <p id="texto-progreso">Arrancando...</p>
+        <button id="btn-cancelar" class="btn peligro fantasma">Cancelar</button>
+      </div>
+
+      <div id="caja-resultado" class="tarjeta" hidden>
+        <h3>Tu video está listo</h3>
+        <video id="video-resultado" controls preload="metadata"></video>
+        <div class="fila">
+          <a id="lnk-descargar-video" class="btn primario" href="#">Descargar video</a>
+        </div>
+      </div>
+
+      <div class="navegar">
+        <button type="button" class="btn fantasma" data-ir="2">← Volver</button>
+      </div>
+    </section>
+  </section>
+</main>
+
+<script type="module" src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

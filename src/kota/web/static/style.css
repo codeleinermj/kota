@@ -1,0 +1,321 @@
+/* Estilos del asistente de Kota. Simple y legible, sin framework (ni
+ * Tailwind ni Bootstrap): el render genérico de la Fase 2 no tiene estética
+ * doodle todavía (eso es la Fase 3), así que esta hoja tampoco la persigue. */
+
+:root {
+  --texto: #1c1c1c;
+  --texto-suave: #6b6b6b;
+  --fondo: #fafafa;
+  --superficie: #ffffff;
+  --borde: #dcdcdc;
+  --primario: #2b6cb0;
+  --primario-oscuro: #1f4e80;
+  --peligro: #b03030;
+  --alerta-fondo: #fff4e5;
+  --alerta-borde: #f0b84f;
+  --aviso-fondo: #fde8e8;
+  --aviso-borde: #e08585;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--texto);
+  background: var(--fondo);
+  line-height: 1.45;
+}
+
+h1, h2, h3 {
+  margin: 0 0 0.5rem;
+}
+
+.barra {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 1.25rem;
+  background: var(--superficie);
+  border-bottom: 1px solid var(--borde);
+}
+
+.marca {
+  font-weight: 700;
+  font-size: 1.2rem;
+}
+
+.aviso {
+  margin: 0.75rem 1.25rem;
+  padding: 0.75rem 1rem;
+  background: var(--aviso-fondo);
+  border: 1px solid var(--aviso-borde);
+  border-radius: 6px;
+  color: #7a1f1f;
+}
+
+main {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 1rem 1.25rem 3rem;
+}
+
+.vista {
+  display: block;
+}
+
+/* --- Botones -------------------------------------------------------- */
+
+.btn {
+  font: inherit;
+  padding: 0.55rem 1rem;
+  border-radius: 6px;
+  border: 1px solid var(--primario);
+  background: var(--primario);
+  color: #fff;
+  cursor: pointer;
+}
+
+.btn:hover {
+  background: var(--primario-oscuro);
+  border-color: var(--primario-oscuro);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn.primario {
+  font-weight: 600;
+}
+
+.btn.grande {
+  padding: 0.75rem 1.5rem;
+  font-size: 1.05rem;
+}
+
+.btn.fantasma {
+  background: transparent;
+  color: var(--primario);
+}
+
+.btn.fantasma:hover {
+  background: #eef4fb;
+}
+
+.btn.peligro {
+  border-color: var(--peligro);
+  color: var(--peligro);
+}
+
+.btn.peligro:hover {
+  background: #fbeaea;
+}
+
+/* --- Mis proyectos ---------------------------------------------------- */
+
+.lista-proyectos {
+  list-style: none;
+  margin: 1rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.tarjeta-proyecto {
+  width: 100%;
+  text-align: left;
+  padding: 0.8rem 1rem;
+  background: var(--superficie);
+  border: 1px solid var(--borde);
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.tarjeta-proyecto:hover {
+  border-color: var(--primario);
+}
+
+/* --- Wizard: pasos ------------------------------------------------------ */
+
+.pasos {
+  display: flex;
+  gap: 0.5rem;
+  margin: 1rem 0;
+  flex-wrap: wrap;
+}
+
+.pasos .paso {
+  background: var(--superficie);
+  color: var(--texto);
+  border: 1px solid var(--borde);
+}
+
+.pasos .paso.activo {
+  background: var(--primario);
+  color: #fff;
+  border-color: var(--primario);
+}
+
+.pasos .paso span {
+  display: inline-block;
+  margin-right: 0.35rem;
+  font-weight: 700;
+}
+
+.panel {
+  background: var(--superficie);
+  border: 1px solid var(--borde);
+  border-radius: 8px;
+  padding: 1.25rem;
+}
+
+/* --- Formularios genéricos ------------------------------------------- */
+
+textarea, input[type="text"], input[type="number"], input[type="password"] {
+  font: inherit;
+  padding: 0.5rem;
+  border: 1px solid var(--borde);
+  border-radius: 6px;
+  width: 100%;
+}
+
+textarea {
+  resize: vertical;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.9rem;
+  color: var(--texto-suave);
+}
+
+label.ancho {
+  flex: 1;
+}
+
+.fila {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin: 0.75rem 0;
+}
+
+.ayuda {
+  color: var(--texto-suave);
+  font-size: 0.92rem;
+}
+
+.alerta {
+  background: var(--alerta-fondo);
+  border: 1px solid var(--alerta-borde);
+  border-radius: 6px;
+  padding: 0.6rem 0.8rem;
+  color: #7a5a10;
+}
+
+.tarjeta {
+  background: #f6f8fa;
+  border: 1px solid var(--borde);
+  border-radius: 8px;
+  padding: 1rem;
+  margin: 1rem 0;
+}
+
+.navegar {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 1.25rem;
+}
+
+/* --- Paso 2: imágenes -------------------------------------------------- */
+
+.zona {
+  border: 2px dashed var(--borde);
+  border-radius: 8px;
+  padding: 2rem 1rem;
+  text-align: center;
+  cursor: pointer;
+  color: var(--texto-suave);
+}
+
+.zona.sobre {
+  border-color: var(--primario);
+  background: #eef4fb;
+}
+
+.progreso {
+  height: 10px;
+  background: #e6e6e6;
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 0.5rem 0;
+}
+
+.progreso div {
+  height: 100%;
+  width: 0;
+  background: var(--primario);
+  transition: width 0.2s ease;
+}
+
+.grid-miniaturas {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.grid-miniaturas figure {
+  margin: 0;
+}
+
+.grid-miniaturas img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--borde);
+  display: block;
+}
+
+/* --- Paso 3: crear -------------------------------------------------- */
+
+#video-resultado {
+  width: 100%;
+  max-width: 640px;
+  border-radius: 8px;
+  display: block;
+  margin-bottom: 0.75rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --texto: #eaeaea;
+    --texto-suave: #a0a0a0;
+    --fondo: #16181c;
+    --superficie: #1f2227;
+    --borde: #34383f;
+    --alerta-fondo: #3a2f10;
+    --alerta-borde: #7a5a10;
+    --aviso-fondo: #3a1f1f;
+    --aviso-borde: #7a3f3f;
+  }
+
+  .tarjeta {
+    background: #23262c;
+  }
+
+  .btn.fantasma:hover {
+    background: #263040;
+  }
+}

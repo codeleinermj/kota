@@ -1,0 +1,111 @@
+/**
+ * Cliente HTTP del asistente de Kota: un `fetch` fino por ruta de la API
+ * (`src/kota/api/app.py`), sin ningún framework.
+ *
+ * Toda request pasa por `solicitar()`, que es el único lugar que sabe
+ * traducir dos cosas a un mensaje entendible:
+ *  - el servidor no respondió en absoluto (no está corriendo, cambió de
+ *    puerto, cortó la red) → éste era justo el bug real del boceto
+ *    ("no suben las imágenes" cuando el servidor estaba apagado, sin ningún
+ *    aviso en pantalla);
+ *  - el servidor respondió pero con un error (`{error, codigo}`, la forma que
+ *    arma `_registrar_manejadores_de_error` en `app.py`).
+ * Ambos casos se levantan como `ApiError`, que el resto de la UI atrapa en un
+ * solo lugar (ver `app.js`, `mostrarAviso`).
+ */
+
+export class ApiError extends Error {
+  constructor(mensaje, codigo = null, status = 0) {
+    super(mensaje);
+    this.name = "ApiError";
+    this.codigo = codigo;
+    this.status = status;
+  }
+}
+
+async function solicitar(ruta, opciones = {}) {
+  let respuesta;
+  try {
+    respuesta = await fetch(ruta, opciones);
+  } catch {
+    // `fetch` rechaza (TypeError) cuando no hay forma de conectar: servidor
+    // apagado, puerto equivocado, sin red. Nunca deja pasar esto en silencio.
+    throw new ApiError(
+      "No se pudo conectar con el servidor de Kota. ¿Está corriendo?",
+      "sin_conexion"
+    );
+  }
+
+  if (!respuesta.ok) {
+    let cuerpo = null;
+    try {
+      cuerpo = await respuesta.json();
+    } catch {
+      // Un error que ni siquiera trae JSON (por ejemplo, un 502 de un proxy
+      // delante de Flask): igual se informa, con lo poco que hay.
+    }
+    const mensaje = cuerpo?.error || `El servidor respondió con un error (${respuesta.status}).`;
+    throw new ApiError(mensaje, cuerpo?.codigo ?? null, respuesta.status);
+  }
+
+  return respuesta;
+}
+
+function json(ruta, opciones) {
+  return solicitar(ruta, opciones).then((respuesta) => respuesta.json());
+}
+
+function cuerpoJson(datos) {
+  return {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(datos),
+  };
+}
+
+/** Convención de carpeta de salida del render, compartida por `cli.py` y
+ * `trabajos.py` — no hay ninguna ruta HTTP que la devuelva, así que se
+ * repite acá (mismo criterio que `NOMBRE_CARPETA_DE_IMAGENES` en `app.py`). */
+const RUTA_VIDEO_DE_SALIDA = "salida/video.mp4";
+
+export const api = {
+  estado: () => json("/api/estado"),
+
+  listarProyectos: () => json("/api/proyectos"),
+
+  crearProyecto: (nombre) => json("/api/proyectos", cuerpoJson({ nombre })),
+
+  obtenerProyecto: (idProyecto) => json(`/api/proyectos/${idProyecto}`),
+
+  guardarGuion: (idProyecto, texto, segundosPorImagen) =>
+    json(
+      `/api/proyectos/${idProyecto}/guion`,
+      cuerpoJson({ texto, segundos_por_imagen: segundosPorImagen })
+    ),
+
+  obtenerPedido: (idProyecto) => json(`/api/proyectos/${idProyecto}/pedido`),
+
+  urlDescargaPedido: (idProyecto) => `/api/proyectos/${idProyecto}/pedido?descargar=1`,
+
+  subirImagenes: (idProyecto, archivos) => {
+    const formulario = new FormData();
+    for (const archivo of archivos) formulario.append("imagenes", archivo);
+    return json(`/api/proyectos/${idProyecto}/imagenes`, { method: "POST", body: formulario });
+  },
+
+  crearRender: (idProyecto) => json(`/api/proyectos/${idProyecto}/crear`, cuerpoJson({})),
+
+  cancelarRender: (idProyecto) =>
+    json(`/api/proyectos/${idProyecto}/cancelar`, { method: "POST" }),
+
+  /** SSE de progreso. No pasa por `solicitar()`: `EventSource` no usa
+   * `fetch` y maneja sus propios reintentos/errores de conexión (ver
+   * `onerror` en `app.js`). */
+  progreso: (idProyecto) => new EventSource(`/api/proyectos/${idProyecto}/progreso`),
+
+  urlArchivo: (idProyecto, ruta) => `/p/${idProyecto}/${ruta}`,
+
+  urlImagen: (idProyecto, nombreDeArchivo) => `/p/${idProyecto}/imagenes/${nombreDeArchivo}`,
+
+  urlVideoFinal: (idProyecto) => `/p/${idProyecto}/${RUTA_VIDEO_DE_SALIDA}`,
+};

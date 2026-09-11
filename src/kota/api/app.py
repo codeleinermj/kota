@@ -34,8 +34,9 @@ from __future__ import annotations
 import importlib.util
 import io
 import threading
+from pathlib import Path
 
-from flask import Flask, Response, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 from PIL import Image
 from pydantic import BaseModel, ValidationError
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -71,6 +72,12 @@ MAX_SUBIDA_BYTES_POR_DEFECTO = 25 * 1024 * 1024
 """Límite por defecto de subida (25 MB): el hueco real que tenía el boceto,
 que no limitaba ``MAX_CONTENT_LENGTH`` en absoluto."""
 
+_CARPETA_WEB = Path(__file__).resolve().parent.parent / "web"
+"""``src/kota/web``: plantillas (``templates/``) y estáticos (``static/``)
+del asistente (change ``ui-asistente``). Vive fuera de :mod:`kota.api` a
+propósito — es la capa de presentación, no la de HTTP — pero esta app Flask
+es quien la sirve, así que necesita la ruta."""
+
 _CODIGOS_A_STATUS: dict[str, int] = {
     "proyecto_inexistente": 404,
     "trabajo_inexistente": 404,
@@ -94,7 +101,11 @@ def crear_app(
     tests ni con un registro de trabajos global compartido entre requests de
     apps distintas.
     """
-    app = Flask(__name__)
+    app = Flask(
+        __name__,
+        template_folder=str(_CARPETA_WEB / "templates"),
+        static_folder=str(_CARPETA_WEB / "static"),
+    )
     app.config["MAX_CONTENT_LENGTH"] = max_subida_bytes
 
     registro_de_trabajos = RegistroDeTrabajos(limite_concurrentes=limite_de_trabajos_concurrentes)
@@ -188,6 +199,12 @@ def _resumen_de_validacion(error: ValidationError) -> str:
 
 
 def _registrar_rutas(app: Flask, registro_de_trabajos: RegistroDeTrabajos) -> None:
+    @app.get("/")
+    def index() -> str:
+        """Sirve el asistente web (change ``ui-asistente``): una sola página,
+        sin build, que consume el resto de esta API desde el navegador."""
+        return render_template("index.html")
+
     @app.get("/api/estado")
     def estado() -> Response:
         return jsonify(
