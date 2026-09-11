@@ -62,6 +62,67 @@ def test_el_corte_no_cae_inmediatamente_despues_de_una_palabra_debil() -> None:
         assert escena.texto.split()[-1].lower() not in guion.PALABRAS_DEBILES
 
 
+def test_dos_oraciones_completas_distintas_no_se_juntan_en_una_escena() -> None:
+    """Bug real reportado por el usuario con su propio guion: dos oraciones
+    completas y cortas ("impusieron el corralito..." + "miles de personas
+    salieron a protestar") entraban juntas en el presupuesto de palabras y
+    Kota las metía en una sola escena — una sola imagen para dos ideas
+    distintas, que se ve como desfase entre lo que se narra y lo que se
+    muestra. Con `objetivo` suficiente para que las dos entrarían juntas,
+    ahora quedan en escenas separadas."""
+    texto = (
+        'El gobierno impuso el llamado "corralito", que limito el retiro de dinero de los '
+        "bancos. Miles de personas salieron a las calles a protestar."
+    )
+    # objetivo = round(6.5 * 2.5) = 16 palabras: las dos oraciones (15 + 9 =
+    # 24 palabras) entrarían juntas en una sola escena con la regla vieja.
+    escenas = dividir_guion(texto, segundos_por_imagen=6.5)
+
+    assert len(escenas) == 2
+    assert escenas[0].texto.endswith("bancos.")
+    assert escenas[1].texto == "Miles de personas salieron a las calles a protestar."
+
+
+def test_oracion_larga_partida_por_comas_sigue_agrupandose_sin_el_freno_nuevo() -> None:
+    """El freno de "no juntar oraciones completas" no debe frenar el
+    agrupado de los TROZOS de una misma oración larga (los que
+    `_partir_larga` cortó por comas): esos trozos no terminan en punto, así
+    que siguen juntándose hasta el objetivo como antes."""
+    texto = (
+        "Ese modelo, que llevaba una decada funcionando, habia logrado controlar la "
+        "inflacion, pero tambien habia generado un fuerte endeudamiento, desempleo y una "
+        "economia cada vez menos competitiva en la region."
+    )
+    escenas = dividir_guion(texto, segundos_por_imagen=6.5)
+
+    # Una sola oración larga: se parte por comas y se reagrupa según el
+    # objetivo, nunca en una escena por cada coma.
+    assert len(escenas) < len(texto.split(","))
+
+
+def test_oraciones_cortas_seguidas_dan_una_escena_por_oracion() -> None:
+    """El caso general que motiva el freno: con oraciones de longitud normal
+    (cada una ya por encima del piso de "no huérfana"), el objetivo de
+    palabras pasa a ser un techo que rara vez se cruza sumando más de una
+    oración — no un piso que haya que rellenar juntando las que hagan
+    falta. (Oraciones más cortas que el piso de huérfana siguen
+    juntándose a propósito — ver la regla de huérfanas — no es este caso.)
+    """
+    texto = (
+        "Argentina vivió una crisis económica muy fuerte. "
+        "El desempleo aumentó de forma alarmante. "
+        "La gente perdió gran parte de sus ahorros."
+    )
+
+    escenas = dividir_guion(texto, segundos_por_imagen=6.5)
+
+    assert [escena.texto for escena in escenas] == [
+        "Argentina vivió una crisis económica muy fuerte.",
+        "El desempleo aumentó de forma alarmante.",
+        "La gente perdió gran parte de sus ahorros.",
+    ]
+
+
 def test_limpieza_quita_negrita_subrayado_indicaciones_vineta_y_prefijo() -> None:
     texto = "- Escena 3: Hola **mundo** __otra vez__ [música épica] esto es."
 

@@ -275,11 +275,46 @@ def _partir_larga(oracion: str, objetivo: int) -> list[str]:
     return salida
 
 
+def _termina_en_oracion_completa(pieza: str) -> bool:
+    """``True`` si ``pieza`` termina con puntuación de fin de oración.
+
+    Distingue una pieza que **cierra una idea** (una oración entera, tal
+    como la separó :func:`_oraciones`) de una pieza que es solo un **trozo**
+    de una oración demasiado larga que :func:`_partir_larga` tuvo que
+    cortar por comas o por palabras — esos trozos terminan en coma, punto y
+    coma, o sin puntuación, nunca en ``.``/``!``/``?``/``…``. La distinción
+    es la que usa :func:`_agrupar` para decidir cuándo conviene cerrar la
+    escena ya, en vez de seguir sumando piezas hasta el objetivo completo.
+    """
+    return pieza.rstrip().endswith((".", "!", "?", "…"))
+
+
 def _agrupar(piezas: list[str], objetivo: int) -> list[str]:
-    """Junta piezas consecutivas en escenas de ~``objetivo`` palabras."""
+    """Junta piezas consecutivas en escenas de ~``objetivo`` palabras.
+
+    Preferencia fuerte por cerrar la escena justo después de una oración
+    **completa**, en cuanto se pasó el piso de "no huérfana" — en vez de
+    seguir sumando la oración siguiente solo porque todavía entra en el
+    presupuesto de palabras (bug real, reportado por el usuario con su
+    propio guion: una escena terminaba juntando "impusieron el corralito...
+    bancos" con "miles de personas salieron a protestar", dos ideas
+    distintas que un usuario ilustra con dos imágenes distintas, pero que
+    Kota mostraba con una sola durante toda la escena). Una escena con una
+    sola oración completa sigue siendo, con esta regla, el resultado más
+    común para narración con oraciones de longitud normal; el objetivo de
+    palabras pasa a ser un techo que rara vez se alcanza sumando más de una
+    oración, no un piso que haya que rellenar juntando las que hagan falta.
+
+    Los trozos de una oración demasiado larga (los que **no** terminan en
+    punto/exclamación/interrogación/puntos suspensivos, ver
+    :func:`_termina_en_oracion_completa`) siguen juntándose entre sí sin este
+    freno: son fragmentos de una sola idea que ya se decidió partir, no
+    ideas distintas.
+    """
     escenas: list[str] = []
     actual: list[str] = []
     acumuladas = 0
+    piso_de_no_huerfana = max(MINIMO_PALABRAS_HUERFANA, objetivo * FACTOR_ESCENA_HUERFANA)
 
     for pieza in piezas:
         palabras_de_la_pieza = len(pieza.split())
@@ -288,7 +323,12 @@ def _agrupar(piezas: list[str], objetivo: int) -> list[str]:
             and acumuladas >= objetivo * FACTOR_CIERRE_TEMPRANO
             and acumuladas + palabras_de_la_pieza > objetivo * FACTOR_DESBORDE
         )
-        if cierre_temprano:
+        cierre_de_oracion_completa = (
+            actual
+            and acumuladas >= piso_de_no_huerfana
+            and _termina_en_oracion_completa(actual[-1])
+        )
+        if cierre_temprano or cierre_de_oracion_completa:
             escenas.append(" ".join(actual))
             actual, acumuladas = [], 0
 
