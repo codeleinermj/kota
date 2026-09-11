@@ -27,6 +27,27 @@ Qué arregla respecto del boceto (``videofacil/app.py``)
   un :class:`~kota.core.errores.ErrorDeSistema` nunca filtra su mensaje ni
   rutas internas al cliente (``app.py:45,386`` en el boceto sí lo hacía); el
   detalle completo se loguea en el servidor.
+
+Decisión de diseño (change ``endurecer-bind-local``): Origin, no token
+--------------------------------------------------------------------------------
+El servidor solo escucha en ``127.0.0.1`` (ver :mod:`kota.api.__main__`), pero
+eso NO alcanza: cualquier página abierta en el mismo navegador puede mandar un
+``fetch``/``form POST`` a ``http://127.0.0.1:5000/...`` (CSRF contra
+localhost — variante sin necesidad siquiera de *DNS rebinding*, que sería el
+caso aún más elaborado de un dominio que resuelve a 127.0.0.1). El boceto
+original planteaba un token de sesión para esto; acá se optó por verificar el
+header ``Origin``/``Referer`` en su lugar (:func:`_registrar_seguridad`):
+- Un token exige que el HTML de ``index.html`` lo inyecte y que el JS del
+  asistente lo mande en cada mutación — más superficie para el mismo
+  resultado.
+- El navegador pone ``Origin`` en todo ``fetch``/XHR/form POST *cross-origin*
+  y no se puede falsificar desde JS: si una página de ``evil.com`` dispara un
+  POST contra ``127.0.0.1``, el ``Origin`` que manda el navegador sigue
+  siendo ``http://evil.com``, sin importar a qué IP resuelva ese dominio.
+  Eso ya cierra el vector real.
+- Si el header falta (``curl``, clientes que no lo mandan) se permite: el
+  objetivo es bloquear el caso concreto de "otro origen dispara la
+  mutación", no exigir el header siempre.
 """
 
 from __future__ import annotations
@@ -35,6 +56,7 @@ import importlib.util
 import io
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 from PIL import Image
@@ -78,6 +100,15 @@ del asistente (change ``ui-asistente``). Vive fuera de :mod:`kota.api` a
 propósito — es la capa de presentación, no la de HTTP — pero esta app Flask
 es quien la sirve, así que necesita la ruta."""
 
+_METODOS_QUE_MUTAN = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+"""Métodos a los que aplica la verificación de ``Origin`` (change
+``endurecer-bind-local``). Los ``GET`` (incluido ``/api/estado``) no mutan
+nada del lado del servidor, así que quedan afuera a propósito."""
+
+_HOSTS_LOCALES = frozenset({"127.0.0.1", "localhost"})
+"""Hostnames aceptados en ``Origin``/``Referer``. Cualquier otro (o un
+``Origin`` de un hostname local pero puerto distinto) se rechaza."""
+
 _CODIGOS_A_STATUS: dict[str, int] = {
     "proyecto_inexistente": 404,
     "trabajo_inexistente": 404,
@@ -111,9 +142,41 @@ def crear_app(
     registro_de_trabajos = RegistroDeTrabajos(limite_concurrentes=limite_de_trabajos_concurrentes)
     app.extensions["registro_de_trabajos"] = registro_de_trabajos
 
+    _registrar_seguridad(app)
     _registrar_manejadores_de_error(app)
     _registrar_rutas(app, registro_de_trabajos)
     return app
+
+
+# --- Seguridad --------------------------------------------------------------
+
+
+def _registrar_seguridad(app: Flask) -> None:
+    @app.before_request
+    def _verificar_origen() -> tuple[Response, int] | None:
+        """Rechaza con 403 una mutación cuyo ``Origin``/``Referer`` no sea local.
+
+        Ver la nota de diseño en el docstring del módulo. Resumen: si el
+        request no muta nada (no está en :data:`_METODOS_QUE_MUTAN`), o si no
+        trae ``Origin`` ni ``Referer``, se deja pasar — solo se bloquea el
+        caso en que el navegador SÍ mandó el header y apunta a otro origen.
+        """
+        if request.method not in _METODOS_QUE_MUTAN:
+            return None
+        origen = request.headers.get("Origin") or request.headers.get("Referer")
+        if not origen:
+            return None
+        partes = urlsplit(origen)
+        puerto_esperado = urlsplit(request.host_url).port
+        if partes.hostname not in _HOSTS_LOCALES or partes.port != puerto_esperado:
+            logger.warning(
+                "Mutación rechazada por origen no local: %s %s (Origin/Referer=%s)",
+                request.method,
+                request.path,
+                origen,
+            )
+            return jsonify({"error": "Origen no permitido.", "codigo": "origen_no_permitido"}), 403
+        return None
 
 
 # --- Errores ------------------------------------------------------------------

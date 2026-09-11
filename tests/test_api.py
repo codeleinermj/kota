@@ -220,3 +220,57 @@ def test_error_de_sistema_no_filtra_el_mensaje_interno(cliente, monkeypatch):
     cuerpo = respuesta.get_json()
     assert cuerpo["codigo"] == "fallo_simulado"
     assert detalle_interno not in respuesta.get_data(as_text=True)
+
+
+# --- Seguridad: verificación de Origin en mutaciones (change
+# ``endurecer-bind-local``) ---------------------------------------------------
+
+
+def test_post_sin_header_origin_pasa(cliente):
+    """Clientes que no mandan Origin/Referer (curl, etc.) no se bloquean."""
+    respuesta = cliente.post("/api/proyectos", json={"nombre": "x"})
+    assert respuesta.status_code == 201
+
+
+def test_post_con_origin_local_y_puerto_correcto_pasa(cliente):
+    respuesta = cliente.post(
+        "/api/proyectos",
+        json={"nombre": "x"},
+        base_url="http://127.0.0.1:5000",
+        headers={"Origin": "http://127.0.0.1:5000"},
+    )
+    assert respuesta.status_code == 201
+
+
+def test_post_con_origin_externo_es_rechazado_con_403(cliente):
+    respuesta = cliente.post(
+        "/api/proyectos", json={"nombre": "x"}, headers={"Origin": "http://evil.com"}
+    )
+    assert respuesta.status_code == 403
+    assert respuesta.get_json()["codigo"] == "origen_no_permitido"
+
+
+def test_post_con_referer_externo_es_rechazado_como_fallback(cliente):
+    """Sin Origin, se usa Referer como fallback (algunos navegadores/clientes)."""
+    respuesta = cliente.post(
+        "/api/proyectos",
+        json={"nombre": "x"},
+        headers={"Referer": "http://evil.com/pagina-maliciosa"},
+    )
+    assert respuesta.status_code == 403
+
+
+def test_post_con_origin_local_pero_puerto_distinto_es_rechazado(cliente):
+    respuesta = cliente.post(
+        "/api/proyectos",
+        json={"nombre": "x"},
+        base_url="http://127.0.0.1:5000",
+        headers={"Origin": "http://127.0.0.1:9999"},
+    )
+    assert respuesta.status_code == 403
+
+
+def test_get_estado_no_se_ve_afectado_por_la_verificacion_de_origen(cliente):
+    """La verificación solo aplica a mutaciones: un GET con Origin externo pasa igual."""
+    respuesta = cliente.get("/api/estado", headers={"Origin": "http://evil.com"})
+    assert respuesta.status_code == 200
