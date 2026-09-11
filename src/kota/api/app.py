@@ -90,6 +90,7 @@ from kota.core.proyecto import cargar, carpeta_de_proyecto, crear, guardar, list
 from kota.core.registro import obtener_logger
 from kota.core.subtitulos_ass import ALTO_16_9, ANCHO_16_9
 from kota.estilos.catalogo import listar_presets, obtener_preset
+from kota.providers.catalogo_voces import obtener_catalogo as obtener_catalogo_de_voces
 
 logger = obtener_logger(__name__)
 
@@ -294,6 +295,21 @@ def _registrar_rutas(app: Flask, registro_de_trabajos: RegistroDeTrabajos) -> No
         """Presets del catálogo (change ``conectar-presets``), para que el
         frontend pueda mostrarlos como opciones."""
         return jsonify([preset.model_dump(mode="json") for preset in listar_presets()])
+
+    @app.get("/api/voces")
+    def listar_voces() -> Response:
+        """Catálogo de voces disponibles (change ``catalogo-de-voces-edge``).
+
+        Nunca falla por sí sola: :func:`obtener_catalogo` ya resuelve la
+        caché/resiliencia (caché vieja si el refresco falla, lista vacía si
+        nunca hubo caché) — ver su docstring.
+        """
+        return jsonify(
+            [
+                {"id": voz.id, "locale": voz.locale, "nombre": voz.nombre, "genero": voz.genero}
+                for voz in obtener_catalogo_de_voces()
+            ]
+        )
 
     @app.get("/api/proyectos")
     def listar_proyectos() -> Response:

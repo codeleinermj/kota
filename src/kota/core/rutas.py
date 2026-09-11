@@ -45,6 +45,7 @@ _NOMBRE_CARPETA_PROYECTOS = "proyectos"
 _NOMBRE_CARPETA_AUDIO = "audio"
 _NOMBRE_CARPETA_CACHE_DE_VOZ = "voz"
 _NOMBRE_CARPETA_SONIDOS_GENERADOS = "sonidos_generados"
+_NOMBRE_ARCHIVO_CACHE_DE_VOCES = "voces_edge.json"
 
 
 def raiz_de_datos() -> Path:
@@ -120,6 +121,17 @@ def carpeta_de_sonidos_generados() -> Path:
     ver :func:`kota.core.sonidos._obtener_cacheado`).
     """
     return raiz_de_datos() / _NOMBRE_CARPETA_SONIDOS_GENERADOS
+
+
+def archivo_de_cache_de_voces() -> Path:
+    """Ruta del catálogo de voces cacheado (change ``catalogo-de-voces-edge``).
+
+    Global a la instalación (no por proyecto), mismo criterio que
+    :func:`carpeta_de_sonidos_generados`: el catálogo de voces no varía entre
+    proyectos, así que cachearlo una vez alcanza. Pura: compone el ``Path`` y
+    no crea nada en disco (la crea quien escribe, en la capa de proveedores).
+    """
+    return raiz_de_datos() / _NOMBRE_ARCHIVO_CACHE_DE_VOCES
 
 
 def archivo_de_secretos() -> Path:

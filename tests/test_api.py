@@ -55,6 +55,36 @@ def test_estado_responde_200_con_forma_esperada(cliente):
     assert cuerpo["proveedores_de_voz"]["falso"] is True
 
 
+# --- /api/voces (change `catalogo-de-voces-edge`) --------------------------
+
+
+def test_listar_voces_no_revienta_sin_edge_tts_instalado(cliente, monkeypatch):
+    """`obtener_catalogo` ya resuelve la resiliencia (ver su docstring); acá
+    solo se confirma que la ruta la expone tal cual, sin romper con un 500."""
+    monkeypatch.setattr(
+        "kota.api.app.obtener_catalogo_de_voces",
+        lambda: [],
+    )
+
+    respuesta = cliente.get("/api/voces")
+
+    assert respuesta.status_code == 200
+    assert respuesta.get_json() == []
+
+
+def test_listar_voces_devuelve_la_forma_esperada(cliente, monkeypatch):
+    from kota.providers.catalogo_voces import VozDisponible
+
+    voz = VozDisponible(id="es-AR-TomasNeural", locale="es-AR", nombre="Tomas", genero="Male")
+    monkeypatch.setattr("kota.api.app.obtener_catalogo_de_voces", lambda: [voz])
+
+    respuesta = cliente.get("/api/voces")
+
+    assert respuesta.get_json() == [
+        {"id": "es-AR-TomasNeural", "locale": "es-AR", "nombre": "Tomas", "genero": "Male"}
+    ]
+
+
 # --- /api/proyectos ---------------------------------------------------------
 
 

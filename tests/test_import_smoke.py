@@ -38,6 +38,10 @@ DEPENDENCIAS_PERMITIDAS_DE_PROVEEDORES = {
     "edge_tts": {"base", "tiempos", "errores", "registro"},
     # La caché resuelve su ubicación con `rutas` y escribe con `archivos`.
     "cache": {"base", "archivos", "errores", "registro", "rutas"},
+    # El catálogo de voces cachea con el mismo patrón que la caché de audio,
+    # pero no sabe nada del contrato `ProveedorDeVoz`: es un catálogo, no un
+    # proveedor.
+    "catalogo_voces": {"archivos", "registro", "rutas"},
 }
 
 
