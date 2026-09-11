@@ -84,3 +84,16 @@ def test_carpeta_de_proyectos_esta_bajo_la_raiz(kota_datos_tmp: Path) -> None:
 
 def test_archivo_de_secretos_esta_bajo_la_raiz(kota_datos_tmp: Path) -> None:
     assert rutas.archivo_de_secretos() == kota_datos_tmp / "secretos.json"
+
+
+def test_carpeta_de_cache_de_voz_esta_dentro_del_proyecto(tmp_path: Path) -> None:
+    """La caché de voz vive en `<proyecto>/audio/voz` (change core-voz-enchufable, D11)."""
+    assert rutas.carpeta_de_cache_de_voz(tmp_path) == tmp_path / "audio" / "voz"
+
+
+def test_carpeta_de_cache_de_voz_no_crea_nada_en_disco(tmp_path: Path) -> None:
+    """Es composición pura de rutas: la carpeta la crea quien escribe."""
+    carpeta = rutas.carpeta_de_cache_de_voz(tmp_path)
+
+    assert not carpeta.exists()
+    assert list(tmp_path.iterdir()) == []

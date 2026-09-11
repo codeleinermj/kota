@@ -42,6 +42,8 @@ _NOMBRE_APP = "Kota"
 _NOMBRE_APP_XDG = "kota"
 _NOMBRE_ARCHIVO_SECRETOS = "secretos.json"
 _NOMBRE_CARPETA_PROYECTOS = "proyectos"
+_NOMBRE_CARPETA_AUDIO = "audio"
+_NOMBRE_CARPETA_CACHE_DE_VOZ = "voz"
 
 
 def raiz_de_datos() -> Path:
@@ -75,6 +77,35 @@ def _raiz_por_defecto_del_so() -> Path:
 def carpeta_de_proyectos() -> Path:
     """Carpeta donde vive cada proyecto (una subcarpeta por id, bajo la raíz)."""
     return raiz_de_datos() / _NOMBRE_CARPETA_PROYECTOS
+
+
+def carpeta_de_cache_de_voz(carpeta_del_proyecto: Path) -> Path:
+    """Carpeta de caché de audio de voz de un proyecto (``<proyecto>/audio/voz``).
+
+    Pura: compone el ``Path`` y no crea nada en disco (la crea quien escribe).
+
+    Decisión de diseño (change ``core-voz-enchufable``, D11 en la propuesta)
+    -----------------------------------------------------------------------
+    Recibe la **carpeta ya resuelta** y no un id de proyecto a propósito:
+    validar un id es de :func:`kota.core.esquema.validar_id` y resolver la
+    carpeta de un id es de :func:`kota.core.proyecto.carpeta_de_proyecto`. Si
+    esta función aceptara un id tendría que validarlo (importando ``esquema``,
+    que depende de ``errores``) o no validarlo, y sin validar sería una puerta
+    de path traversal. Recibiendo la carpeta, este módulo sigue siendo
+    composición pura de rutas sin un solo import de dominio.
+
+    La caché va en una subcarpeta de ``audio/`` (que ``proyecto.crear()`` ya
+    crea) y no directamente ahí, porque ``audio/`` va a tener más cosas —música,
+    el audio final mezclado—: separarla es lo que hace que "borrar la caché" sea
+    borrar una carpeta y no seleccionar archivos por nombre de hash.
+
+    Gotcha aceptado a conciencia: el literal ``"audio"`` queda en dos lugares
+    (acá y en ``_SUBCARPETAS`` de :mod:`kota.core.proyecto`). Unificarlo
+    obligaba a modificar ``proyecto.py``, que este change prefiere dejar
+    intacto; si aparece un tercer lugar, corresponde centralizar los nombres de
+    subcarpeta acá y que ``proyecto.py`` los consuma.
+    """
+    return Path(carpeta_del_proyecto) / _NOMBRE_CARPETA_AUDIO / _NOMBRE_CARPETA_CACHE_DE_VOZ
 
 
 def archivo_de_secretos() -> Path:

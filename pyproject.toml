@@ -34,6 +34,14 @@ dev = [
     # (tests/caracterizacion_boceto). No es dependencia de kota.
     "pillow>=11.0",
 ]
+# edge-tts: voces neuronales de Microsoft, gratis (change core-voz-enchufable).
+# Opcional a propósito: el núcleo de kota (proyecto, guion, escenas, imágenes) no
+# necesita voz, y la librería arrastra aiohttp y amigos — pagarlo siempre para una
+# función opcional es lo que hace fallar un `pip install` en una máquina de usuario
+# final. Y **no** se agrega a `dev`: si no está instalada en el entorno de tests,
+# es imposible que un test le pegue al servicio real por accidente (los tests del
+# proveedor inyectan un doble del módulo).
+voz-edge = ["edge-tts>=6.1,<8"]
 
 [project.urls]
 Homepage = "https://github.com/codeleinermj/kota"

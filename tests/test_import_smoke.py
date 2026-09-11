@@ -11,6 +11,7 @@ import pytest
 import kota
 
 RAIZ_DEL_NUCLEO = Path(kota.__file__).parent / "core"
+RAIZ_DE_PROVEEDORES = Path(kota.__file__).parent / "providers"
 
 DEPENDENCIAS_PERMITIDAS = {
     # `esquema` es la base: no puede importar nada que dependa de él, o habría ciclo.
@@ -22,6 +23,18 @@ DEPENDENCIAS_PERMITIDAS = {
     # `escenas` es la única capa que orquesta las puras sobre un `Proyecto`.
     # No importa `proyecto`: escribir el JSON es tarea del llamador.
     "escenas": {"esquema", "errores", "registro", "guion", "imagenes", "pedido"},
+}
+
+DEPENDENCIAS_PERMITIDAS_DE_PROVEEDORES = {
+    # El contrato de voz solo conoce los errores tipados: no sabe de dominio.
+    "base": {"errores"},
+    # Los tiempos aproximados reusan el ritmo de narración de la heurística de
+    # división (misma magnitud física; duplicarla la dejaría driftear).
+    "tiempos": {"base", "guion"},
+    "falso": {"base", "tiempos", "errores", "registro", "guion"},
+    "edge_tts": {"base", "tiempos", "errores", "registro"},
+    # La caché resuelve su ubicación con `rutas` y escribe con `archivos`.
+    "cache": {"base", "archivos", "errores", "registro", "rutas"},
 }
 
 
@@ -56,3 +69,19 @@ def test_el_nucleo_no_tiene_imports_circulares(modulo: str, permitidos: set[str]
     importados = _modulos_de_kota_importados(RAIZ_DEL_NUCLEO / f"{modulo}.py")
 
     assert importados <= permitidos
+
+
+@pytest.mark.parametrize(
+    ("modulo", "permitidos"), sorted(DEPENDENCIAS_PERMITIDAS_DE_PROVEEDORES.items())
+)
+def test_los_proveedores_solo_dependen_de_lo_declarado(modulo: str, permitidos: set[str]) -> None:
+    """La flecha va de `providers` a `core`, nunca al revés, y lo mínimo posible."""
+    importados = _modulos_de_kota_importados(RAIZ_DE_PROVEEDORES / f"{modulo}.py")
+
+    assert importados <= permitidos
+
+
+def test_el_nucleo_no_importa_proveedores() -> None:
+    """Ningún módulo de `kota.core` conoce a `kota.providers` (se podría borrar entero)."""
+    for archivo in RAIZ_DEL_NUCLEO.glob("*.py"):
+        assert "kota.providers" not in archivo.read_text(encoding="utf-8")
