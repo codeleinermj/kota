@@ -78,11 +78,14 @@ def test_los_dos_presets_doodle_tienen_pop_y_zoom_con_todo_activado() -> None:
         assert preset.movimiento.sacudida_en_enfasis is True
 
 
-def test_los_dos_presets_doodle_tienen_el_sfx_de_pop_activado() -> None:
-    """Change `doodle-sonidos`: los presets del catálogo activan el SFX de pop."""
+def test_los_dos_presets_doodle_tienen_el_sfx_de_pop_apagado() -> None:
+    """Change `apagar-pop`: el usuario probó Kota y describió el SFX como un
+    "pitido" molesto — se apaga, sin rediseño planificado (ver el docstring
+    de `_SONIDOS_DOODLE` en `catalogo.py`). El pop visual (movimiento) sigue
+    activado, ver `test_los_dos_presets_doodle_tienen_pop_y_zoom_con_todo_activado`."""
     for preset in listar_presets():
         assert preset.sonidos is not None
-        assert preset.sonidos.pop_activado is True
+        assert preset.sonidos.pop_activado is False
 
 
 def test_obtener_preset_inexistente_levanta_error_de_usuario() -> None:

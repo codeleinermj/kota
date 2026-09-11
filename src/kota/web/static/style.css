@@ -1,20 +1,86 @@
-/* Estilos del asistente de Kota. Simple y legible, sin framework (ni
- * Tailwind ni Bootstrap): el render genérico de la Fase 2 no tiene estética
- * doodle todavía (eso es la Fase 3), así que esta hoja tampoco la persigue. */
+/* Estilos del asistente de Kota (change `fundamentos-visuales`, plan de
+ * pulido post primera prueba real). Sin framework (ni Tailwind ni
+ * Bootstrap) ni CDN de íconos: variables CSS + SVG inline. El render
+ * genérico de la Fase 2 no tiene estética doodle todavía (eso es la Fase
+ * 3), así que esta hoja tampoco la persigue — es la piel del asistente, no
+ * del video.
+ *
+ * Paleta: tema oscuro como identidad principal de Kota (no un fallback de
+ * `prefers-color-scheme`, es la referencia visual que pidió el usuario),
+ * con un degradé rosa→magenta como acento de marca (`--gradiente-acento`)
+ * para las acciones primarias, y blanco usado con sutileza (texto, no
+ * bloques grandes). El tema claro se mantiene como alternativa coherente
+ * (mismo acento, fondos claros) para quien tenga el sistema en modo claro.
+ */
 
 :root {
-  --texto: #1c1c1c;
-  --texto-suave: #6b6b6b;
-  --fondo: #fafafa;
+  /* --- Espaciado: una sola escala, para no mezclar valores sueltos --- */
+  --espacio-1: 0.25rem;
+  --espacio-2: 0.5rem;
+  --espacio-3: 0.75rem;
+  --espacio-4: 1rem;
+  --espacio-5: 1.5rem;
+  --espacio-6: 2.5rem;
+
+  --radio-sm: 6px;
+  --radio-md: 10px;
+  --radio-lg: 16px;
+
+  /* --- Tema claro (alternativa; el oscuro de abajo es la identidad) --- */
+  --texto: #201a22;
+  --texto-suave: #6e6474;
+  --fondo: #faf7fa;
   --superficie: #ffffff;
-  --borde: #dcdcdc;
-  --primario: #2b6cb0;
-  --primario-oscuro: #1f4e80;
-  --peligro: #b03030;
+  --superficie-alta: #f7f1f6;
+  --borde: #e6dde6;
+
+  --acento-1: #ec4899;
+  --acento-2: #c026d3;
+  --acento-1-suave: #fce7f5;
+  --gradiente-acento: linear-gradient(135deg, var(--acento-1), var(--acento-2));
+
+  --primario: var(--acento-1);
+  --primario-oscuro: #a21caf;
+  --peligro: #dc2626;
+  --peligro-suave: #fde8e8;
   --alerta-fondo: #fff4e5;
   --alerta-borde: #f0b84f;
   --aviso-fondo: #fde8e8;
   --aviso-borde: #e08585;
+
+  --sombra-tarjeta: 0 1px 3px rgba(32, 26, 34, 0.08);
+  --sombra-flotante: 0 8px 24px rgba(32, 26, 34, 0.18);
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --texto: #f3eef3;
+    --texto-suave: #ad9fb0;
+    --fondo: #120f15;
+    --superficie: #1c1720;
+    --superficie-alta: #241d29;
+    --borde: #362b3c;
+
+    --acento-1: #f472b6;
+    --acento-2: #e879f9;
+    --acento-1-suave: #3a1f36;
+
+    --primario: var(--acento-1);
+    --primario-oscuro: #f9a8d4;
+    --peligro: #f87171;
+    --peligro-suave: #3a1f1f;
+    --alerta-fondo: #3a2f10;
+    --alerta-borde: #7a5a10;
+    --aviso-fondo: #3a1f1f;
+    --aviso-borde: #7a3f3f;
+
+    --sombra-tarjeta: 0 1px 3px rgba(0, 0, 0, 0.35);
+    --sombra-flotante: 0 8px 28px rgba(0, 0, 0, 0.5);
+
+    color-scheme: dark;
+  }
 }
 
 * {
@@ -23,28 +89,43 @@
 
 body {
   margin: 0;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family:
+    system-ui, -apple-system, "Segoe UI", sans-serif;
   color: var(--texto);
   background: var(--fondo);
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 h1, h2, h3 {
-  margin: 0 0 0.5rem;
+  margin: 0 0 var(--espacio-2);
+  letter-spacing: -0.01em;
+}
+
+/* Foco visible consistente en toda la app — accesibilidad y coherencia con
+   el acento de marca, en vez del contorno azul por defecto del navegador. */
+:focus-visible {
+  outline: 2px solid var(--acento-1);
+  outline-offset: 2px;
+  border-radius: var(--radio-sm);
 }
 
 .barra {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.75rem 1.25rem;
+  padding: var(--espacio-3) var(--espacio-5);
   background: var(--superficie);
   border-bottom: 1px solid var(--borde);
 }
 
 .marca {
-  font-weight: 700;
-  font-size: 1.2rem;
+  font-weight: 800;
+  font-size: 1.25rem;
+  background: var(--gradiente-acento);
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  letter-spacing: -0.02em;
 }
 
 .aviso {
@@ -57,19 +138,19 @@ h1, h2, h3 {
   position: sticky;
   top: 0;
   z-index: 10;
-  margin: 0.75rem 1.25rem;
-  padding: 0.75rem 1rem;
+  margin: var(--espacio-3) var(--espacio-5);
+  padding: var(--espacio-3) var(--espacio-4);
   background: var(--aviso-fondo);
   border: 1px solid var(--aviso-borde);
-  border-radius: 6px;
-  color: #7a1f1f;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  border-radius: var(--radio-sm);
+  color: var(--texto);
+  box-shadow: var(--sombra-flotante);
 }
 
 main {
   max-width: 900px;
   margin: 0 auto;
-  padding: 1rem 1.25rem 3rem;
+  padding: var(--espacio-4) var(--espacio-5) var(--espacio-6);
 }
 
 .vista {
@@ -91,120 +172,158 @@ main {
 
 .btn {
   font: inherit;
-  padding: 0.55rem 1rem;
-  border-radius: 6px;
-  border: 1px solid var(--primario);
-  background: var(--primario);
+  font-weight: 600;
+  padding: 0.6rem 1.1rem;
+  border-radius: var(--radio-sm);
+  border: 1px solid transparent;
+  background: var(--gradiente-acento);
   color: #fff;
   cursor: pointer;
+  transition:
+    transform 0.12s ease,
+    box-shadow 0.12s ease,
+    opacity 0.12s ease;
 }
 
-.btn:hover {
-  background: var(--primario-oscuro);
-  border-color: var(--primario-oscuro);
+.btn:hover:not(:disabled) {
+  box-shadow: 0 4px 14px rgba(236, 72, 153, 0.35);
+  transform: translateY(-1px);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0);
+  box-shadow: none;
 }
 
 .btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
-}
-
-.btn.primario {
-  font-weight: 600;
+  box-shadow: none;
+  transform: none;
 }
 
 .btn.grande {
-  padding: 0.75rem 1.5rem;
+  padding: 0.85rem 1.75rem;
   font-size: 1.05rem;
 }
 
 .btn.fantasma {
   background: transparent;
   color: var(--primario);
+  border-color: var(--borde);
 }
 
-.btn.fantasma:hover {
-  background: #eef4fb;
+.btn.fantasma:hover:not(:disabled) {
+  background: var(--acento-1-suave);
+  box-shadow: none;
+  transform: none;
 }
 
 .btn.peligro {
+  background: transparent;
   border-color: var(--peligro);
   color: var(--peligro);
 }
 
-.btn.peligro:hover {
-  background: #fbeaea;
+.btn.peligro:hover:not(:disabled) {
+  background: var(--peligro-suave);
+  box-shadow: none;
+  transform: none;
 }
 
 /* --- Mis proyectos ---------------------------------------------------- */
 
 .lista-proyectos {
   list-style: none;
-  margin: 1rem 0 0;
+  margin: var(--espacio-4) 0 0;
   padding: 0;
   display: grid;
-  gap: 0.6rem;
+  gap: var(--espacio-3);
 }
 
 .tarjeta-proyecto {
   width: 100%;
   text-align: left;
-  padding: 0.8rem 1rem;
+  padding: var(--espacio-4);
   background: var(--superficie);
   border: 1px solid var(--borde);
-  border-radius: 8px;
+  border-radius: var(--radio-md);
+  box-shadow: var(--sombra-tarjeta);
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
+  gap: var(--espacio-1);
+  transition:
+    border-color 0.15s ease,
+    transform 0.15s ease;
 }
 
 .tarjeta-proyecto:hover {
-  border-color: var(--primario);
+  border-color: var(--acento-1);
+  transform: translateY(-1px);
 }
 
 /* --- Wizard: pasos ------------------------------------------------------ */
 
 .pasos {
   display: flex;
-  gap: 0.5rem;
-  margin: 1rem 0;
+  gap: var(--espacio-2);
+  margin: var(--espacio-4) 0;
   flex-wrap: wrap;
 }
 
 .pasos .paso {
   background: var(--superficie);
-  color: var(--texto);
+  color: var(--texto-suave);
   border: 1px solid var(--borde);
+  border-radius: var(--radio-sm);
+  padding: 0.5rem 0.9rem;
+  font-weight: 600;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease;
 }
 
 .pasos .paso.activo {
-  background: var(--primario);
+  background: var(--gradiente-acento);
   color: #fff;
-  border-color: var(--primario);
+  border-color: transparent;
 }
 
 .pasos .paso span {
   display: inline-block;
-  margin-right: 0.35rem;
-  font-weight: 700;
+  margin-right: var(--espacio-2);
+  font-weight: 800;
 }
 
 .panel {
   background: var(--superficie);
   border: 1px solid var(--borde);
-  border-radius: 8px;
-  padding: 1.25rem;
+  border-radius: var(--radio-md);
+  box-shadow: var(--sombra-tarjeta);
+  padding: var(--espacio-5);
 }
 
 /* --- Formularios genéricos ------------------------------------------- */
 
-textarea, input[type="text"], input[type="number"], input[type="password"] {
+textarea, input[type="text"], input[type="number"], input[type="password"], select {
   font: inherit;
-  padding: 0.5rem;
+  padding: 0.55rem 0.7rem;
   border: 1px solid var(--borde);
-  border-radius: 6px;
+  border-radius: var(--radio-sm);
+  background: var(--superficie);
+  color: var(--texto);
   width: 100%;
+  transition: border-color 0.15s ease;
+}
+
+textarea:hover, input:hover, select:hover {
+  border-color: var(--texto-suave);
+}
+
+textarea:focus, input:focus, select:focus {
+  border-color: var(--acento-1);
 }
 
 textarea {
@@ -214,9 +333,10 @@ textarea {
 label {
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: var(--espacio-1);
   font-size: 0.9rem;
   color: var(--texto-suave);
+  font-weight: 500;
 }
 
 label.ancho {
@@ -226,9 +346,9 @@ label.ancho {
 .fila {
   display: flex;
   align-items: flex-end;
-  gap: 0.75rem;
+  gap: var(--espacio-3);
   flex-wrap: wrap;
-  margin: 0.75rem 0;
+  margin: var(--espacio-3) 0;
 }
 
 .ayuda {
@@ -239,61 +359,64 @@ label.ancho {
 .alerta {
   background: var(--alerta-fondo);
   border: 1px solid var(--alerta-borde);
-  border-radius: 6px;
+  border-radius: var(--radio-sm);
   padding: 0.6rem 0.8rem;
-  color: #7a5a10;
+  color: var(--texto);
 }
 
 .tarjeta {
-  background: #f6f8fa;
+  background: var(--superficie-alta);
   border: 1px solid var(--borde);
-  border-radius: 8px;
-  padding: 1rem;
-  margin: 1rem 0;
+  border-radius: var(--radio-md);
+  padding: var(--espacio-4);
+  margin: var(--espacio-4) 0;
 }
 
 .navegar {
   display: flex;
   justify-content: space-between;
-  margin-top: 1.25rem;
+  margin-top: var(--espacio-5);
 }
 
 /* --- Paso 2: imágenes -------------------------------------------------- */
 
 .zona {
   border: 2px dashed var(--borde);
-  border-radius: 8px;
-  padding: 2rem 1rem;
+  border-radius: var(--radio-md);
+  padding: 2.5rem 1rem;
   text-align: center;
   cursor: pointer;
   color: var(--texto-suave);
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
 }
 
 .zona.sobre {
-  border-color: var(--primario);
-  background: #eef4fb;
+  border-color: var(--acento-1);
+  background: var(--acento-1-suave);
 }
 
 .progreso {
   height: 10px;
-  background: #e6e6e6;
-  border-radius: 6px;
+  background: var(--superficie-alta);
+  border-radius: var(--radio-sm);
   overflow: hidden;
-  margin: 0.5rem 0;
+  margin: var(--espacio-2) 0;
 }
 
 .progreso div {
   height: 100%;
   width: 0;
-  background: var(--primario);
+  background: var(--gradiente-acento);
   transition: width 0.2s ease;
 }
 
 .grid-miniaturas {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-  gap: 0.5rem;
-  margin-top: 0.75rem;
+  gap: var(--espacio-2);
+  margin-top: var(--espacio-3);
 }
 
 .grid-miniaturas figure {
@@ -304,7 +427,7 @@ label.ancho {
   width: 100%;
   aspect-ratio: 1;
   object-fit: cover;
-  border-radius: 6px;
+  border-radius: var(--radio-sm);
   border: 1px solid var(--borde);
   display: block;
 }
@@ -314,29 +437,8 @@ label.ancho {
 #video-resultado {
   width: 100%;
   max-width: 640px;
-  border-radius: 8px;
+  border-radius: var(--radio-md);
   display: block;
-  margin-bottom: 0.75rem;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --texto: #eaeaea;
-    --texto-suave: #a0a0a0;
-    --fondo: #16181c;
-    --superficie: #1f2227;
-    --borde: #34383f;
-    --alerta-fondo: #3a2f10;
-    --alerta-borde: #7a5a10;
-    --aviso-fondo: #3a1f1f;
-    --aviso-borde: #7a3f3f;
-  }
-
-  .tarjeta {
-    background: #23262c;
-  }
-
-  .btn.fantasma:hover {
-    background: #263040;
-  }
+  margin-bottom: var(--espacio-3);
+  box-shadow: var(--sombra-tarjeta);
 }

@@ -13,14 +13,18 @@ presets concretos que incluye son los dos marcados "Alta prioridad" en
   conviene más cerca de un extremo, y 4 no favorece ninguno de los dos sin
   motivo.
 
-Sonidos: los dos presets activan el SFX de "pop" (change ``doodle-sonidos``)
+Sonidos: apagado (change ``apagar-pop``, plan de pulido post primera prueba real)
 --------------------------------------------------------------------------------
-Mismo criterio que ``movimiento``/``textura`` abajo: ninguna evidencia de que
-los dos presets doodle necesiten sonidos distintos entre sí, así que
-comparten ``_SONIDOS_DOODLE`` (``pop_activado=True``, coherente con que el
-pop visual ya está activado en ``_MOVIMIENTO_DOODLE``). Es SFX **sintético**
-—no una grabación—, ver el docstring de :mod:`kota.core.sonidos` para la
-decisión completa.
+El SFX de "pop" sintético (change ``doodle-sonidos``) estuvo activado en los
+dos presets hasta que el usuario probó Kota de punta a punta por primera vez
+y lo describió como un "pitido" molesto — el tono ``sine`` puro no se sintió
+como un pop orgánico. Se apaga (``_SONIDOS_DOODLE`` vuelve al default
+``pop_activado=False``) y **no queda planificado un rediseño**: se retoma
+solo si el usuario lo pide explícitamente más adelante. El mecanismo de
+mezcla de :mod:`kota.core.sonidos`/``render.mezclar_audio`` no se toca —
+sigue andando y probado, simplemente no se usa desde ningún preset hoy. El
+pop **visual** (``_MOVIMIENTO_DOODLE.pop_activado``, la entrada con rebote)
+es un efecto distinto y no tuvo ninguna queja — sigue activado.
 
 Movimiento: los dos presets usan ``pop_y_zoom`` con todo activado (change
 ``doodle-movimiento``)
@@ -109,14 +113,10 @@ legible" — ver su docstring). Ninguno de los dos presets pide un valor
 distinto: no hay todavía evidencia de que necesiten intensidades diferentes
 entre sí."""
 
-_SONIDOS_DOODLE = ConfiguracionDeSonido(pop_activado=True)
-"""Sonidos de los dos presets doodle (change ``doodle-sonidos``): el SFX de
-"pop" activado, coherente con que los dos ya tienen
-:attr:`~kota.estilos.preset.ConfiguracionDeMovimiento.pop_activado` en
-``True`` en ``_MOVIMIENTO_DOODLE`` — el pop se ve *y* se escucha. Es el único
-evento de sonido que se activa: ``whoosh``/``lápiz`` no tienen todavía un
-campo en :class:`~kota.estilos.preset.ConfiguracionDeSonido` porque no
-tienen un disparador real (ver :mod:`kota.core.sonidos`)."""
+_SONIDOS_DOODLE = ConfiguracionDeSonido(pop_activado=False)
+"""Sonidos de los dos presets doodle: apagado (change ``apagar-pop`` — ver
+"Sonidos: apagado" en el docstring del módulo). El pop visual sigue activo
+en ``_MOVIMIENTO_DOODLE``; solo se apagó el sonido."""
 
 _PRESETS: dict[str, Preset] = {
     ID_STICKMAN_DOODLE: Preset(
