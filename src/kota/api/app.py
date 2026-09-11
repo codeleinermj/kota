@@ -1,0 +1,297 @@
+"""Capa HTTP: expone ``kota.core`` sobre Flask, sobre la raíz de datos global.
+
+Decisión de diseño (change ``api-http-y-validacion``)
+--------------------------------------------------------------------------------
+Esta API usa el sistema de proyectos **global** de :mod:`kota.core.proyecto`
+(``crear``/``cargar``/``guardar``/``listar`` sobre ``KOTA_DATOS``) y **no** el
+modo "carpeta local" de :mod:`kota.cli` (``<carpeta>/.kota/proyecto.json``).
+El asistente web necesita poder listar y reanudar proyectos como hacía
+VideoFácil ("Mis videos"), y eso es exactamente lo que da
+:func:`kota.core.proyecto.listar`; el modo carpeta-local del CLI está pensado
+para el flujo "arrastrá una carpeta" de la terminal, un caso de uso distinto
+que este change no toca.
+
+:func:`crear_app` es una factory sin estado global propio (más allá de la
+``Flask.config`` de la instancia): cada test puede crear su propia app con su
+propio límite de subida, sin pisarse con otros tests.
+
+Qué arregla respecto del boceto (``videofacil/app.py``)
+--------------------------------------------------------------------------------
+- Nada de ``request.get_json(force=True)``: los cuerpos JSON se validan con
+  los modelos de :mod:`kota.api.esquemas_http` después de chequear el
+  ``Content-Type`` normalmente.
+- ``MAX_CONTENT_LENGTH`` configurado (el boceto no tenía límite de subida).
+- Las imágenes subidas se validan por **contenido real** con Pillow, no solo
+  por extensión.
+- Los errores se manejan en un solo lugar (:func:`_registrar_manejadores_de_error`):
+  un :class:`~kota.core.errores.ErrorDeSistema` nunca filtra su mensaje ni
+  rutas internas al cliente (``app.py:45,386`` en el boceto sí lo hacía); el
+  detalle completo se loguea en el servidor.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+
+from flask import Flask, Response, jsonify, request, send_from_directory
+from PIL import Image
+from pydantic import BaseModel, ValidationError
+from werkzeug.exceptions import RequestEntityTooLarge
+from werkzeug.utils import secure_filename
+
+from kota.api.esquemas_http import CrearProyectoRequest, GuardarGuionRequest
+from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
+from kota.core.escenas import aplicar_division
+from kota.core.ffmpeg import encontrar_ffmpeg
+from kota.core.imagenes import emparejar_por_numero, listar_imagenes
+from kota.core.pedido import ESTILO_POR_DEFECTO, FORMATO_POR_DEFECTO, texto_del_pedido
+from kota.core.proyecto import cargar, carpeta_de_proyecto, crear, guardar, listar
+from kota.core.registro import obtener_logger
+
+logger = obtener_logger(__name__)
+
+NOMBRE_CARPETA_DE_IMAGENES = "imagenes"
+"""Subcarpeta de imágenes dentro de la carpeta de un proyecto. Mismo literal
+que ``_SUBCARPETAS`` en :mod:`kota.core.proyecto` (que ya la crea); duplicarlo
+acá evita tocar ese módulo, gotcha aceptado igual que en
+:mod:`kota.core.rutas` con la carpeta ``audio``."""
+
+MAX_SUBIDA_BYTES_POR_DEFECTO = 25 * 1024 * 1024
+"""Límite por defecto de subida (25 MB): el hueco real que tenía el boceto,
+que no limitaba ``MAX_CONTENT_LENGTH`` en absoluto."""
+
+_CODIGOS_A_STATUS: dict[str, int] = {
+    "proyecto_inexistente": 404,
+}
+"""Códigos de :class:`ErrorDeUsuario` que no son un 400 genérico. Todo lo que
+no está acá cae en 400: es el status correcto para casi todo error de
+usuario, y esta tabla es el único lugar que hace falta tocar para las
+excepciones (hoy, solo "no existe" pasa a ser 404)."""
+
+
+def crear_app(*, max_subida_bytes: int = MAX_SUBIDA_BYTES_POR_DEFECTO) -> Flask:
+    """Arma la app Flask. Sin estado global fuera de esta instancia."""
+    app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = max_subida_bytes
+
+    _registrar_manejadores_de_error(app)
+    _registrar_rutas(app)
+    return app
+
+
+# --- Errores ------------------------------------------------------------------
+
+
+def _registrar_manejadores_de_error(app: Flask) -> None:
+    @app.errorhandler(ErrorDeUsuario)
+    def _manejar_error_de_usuario(error: ErrorDeUsuario) -> tuple[Response, int]:
+        status = _CODIGOS_A_STATUS.get(error.codigo or "", 400)
+        return jsonify({"error": error.mensaje, "codigo": error.codigo}), status
+
+    @app.errorhandler(ErrorDeSistema)
+    def _manejar_error_de_sistema(error: ErrorDeSistema) -> tuple[Response, int]:
+        # El detalle completo (incluida la causa encadenada) va al log del
+        # servidor; el cliente recibe un mensaje genérico, nunca el texto
+        # crudo de la excepción ni rutas internas del sistema de archivos.
+        logger.error("Error de sistema en la API: %s", error, exc_info=True)
+        return jsonify(
+            {
+                "error": "Ocurrió un error interno. Intentá de nuevo más tarde.",
+                "codigo": error.codigo,
+            }
+        ), 500
+
+    @app.errorhandler(RequestEntityTooLarge)
+    def _manejar_archivo_demasiado_grande(
+        error: RequestEntityTooLarge,
+    ) -> tuple[Response, int]:
+        del error
+        return jsonify(
+            {
+                "error": "El archivo supera el tamaño máximo permitido.",
+                "codigo": "archivo_demasiado_grande",
+            }
+        ), 413
+
+
+def _cuerpo_json[T: BaseModel](modelo: type[T]) -> T:
+    """Valida el cuerpo de la request contra ``modelo``, sin tocar ``core``.
+
+    Chequea el ``Content-Type`` normalmente (nada de ``force=True``) y traduce
+    cualquier ``ValidationError`` de Pydantic a un :class:`ErrorDeUsuario`, que
+    el manejador central convierte en un 400.
+    """
+    if not request.is_json:
+        raise ErrorDeUsuario(
+            "El cuerpo tiene que ser JSON (Content-Type: application/json).",
+            codigo="tipo_de_contenido_invalido",
+        )
+    datos = request.get_json(silent=True)
+    if not isinstance(datos, dict):
+        raise ErrorDeUsuario("El cuerpo no es un JSON válido.", codigo="json_invalido")
+    try:
+        return modelo.model_validate(datos)
+    except ValidationError as error:
+        raise ErrorDeUsuario(_resumen_de_validacion(error), codigo="datos_invalidos") from error
+
+
+def _resumen_de_validacion(error: ValidationError) -> str:
+    """Mensaje legible a partir de un ``ValidationError`` de Pydantic."""
+    detalles = "; ".join(
+        f"{'.'.join(str(parte) for parte in fallo['loc'])}: {fallo['msg']}"
+        for fallo in error.errors()
+    )
+    return f"Los datos enviados no son válidos: {detalles}"
+
+
+# --- Rutas ----------------------------------------------------------------
+
+
+def _registrar_rutas(app: Flask) -> None:
+    @app.get("/api/estado")
+    def estado() -> Response:
+        return jsonify(
+            {
+                "ffmpeg_disponible": _ffmpeg_disponible(),
+                "proveedores_de_voz": _proveedores_de_voz_disponibles(),
+            }
+        )
+
+    @app.get("/api/proyectos")
+    def listar_proyectos() -> Response:
+        return jsonify([proyecto.model_dump(mode="json") for proyecto in listar()])
+
+    @app.post("/api/proyectos")
+    def crear_proyecto() -> tuple[Response, int]:
+        datos = _cuerpo_json(CrearProyectoRequest)
+        proyecto = crear(datos.nombre)
+        return jsonify(proyecto.model_dump(mode="json")), 201
+
+    @app.get("/api/proyectos/<id_proyecto>")
+    def obtener_proyecto(id_proyecto: str) -> Response:
+        proyecto = cargar(id_proyecto)
+        return jsonify(proyecto.model_dump(mode="json"))
+
+    @app.post("/api/proyectos/<id_proyecto>/guion")
+    def guardar_guion(id_proyecto: str) -> Response:
+        # El body se valida ANTES de cargar el proyecto: un body inválido no
+        # debe tocar `core` en absoluto, ni siquiera para leer el proyecto.
+        datos = _cuerpo_json(GuardarGuionRequest)
+        proyecto = cargar(id_proyecto)
+        actualizado = aplicar_division(
+            proyecto, datos.texto, segundos_por_imagen=datos.segundos_por_imagen
+        )
+        guardar(actualizado)
+        return jsonify(actualizado.model_dump(mode="json"))
+
+    @app.get("/api/proyectos/<id_proyecto>/pedido")
+    def obtener_pedido(id_proyecto: str) -> Response:
+        proyecto = cargar(id_proyecto)
+        texto = texto_del_pedido(
+            proyecto.escenas, estilo=ESTILO_POR_DEFECTO, formato=FORMATO_POR_DEFECTO
+        )
+        if request.args.get("descargar") == "1":
+            return Response(
+                texto,
+                mimetype="text/plain",
+                headers={"Content-Disposition": f'attachment; filename="pedido-{id_proyecto}.txt"'},
+            )
+        return jsonify({"pedido": texto})
+
+    @app.post("/api/proyectos/<id_proyecto>/imagenes")
+    def subir_imagenes(id_proyecto: str) -> Response:
+        proyecto = cargar(id_proyecto)
+        archivos = request.files.getlist("imagenes")
+        if not archivos:
+            raise ErrorDeUsuario("No se envió ninguna imagen.", codigo="sin_imagenes_en_la_subida")
+
+        carpeta_de_imagenes = carpeta_de_proyecto(id_proyecto) / NOMBRE_CARPETA_DE_IMAGENES
+        carpeta_de_imagenes.mkdir(parents=True, exist_ok=True)
+
+        guardadas: list[str] = []
+        rechazadas: list[str] = []
+        for archivo in archivos:
+            nombre_original = archivo.filename or "(sin nombre)"
+            datos = archivo.read()
+            if not _es_imagen_valida(datos):
+                rechazadas.append(nombre_original)
+                continue
+            nombre = secure_filename(nombre_original) or f"imagen_{len(guardadas) + 1}.png"
+            (carpeta_de_imagenes / nombre).write_bytes(datos)
+            guardadas.append(nombre)
+
+        emparejamiento = emparejar_por_numero(
+            proyecto.escenas, listar_imagenes(carpeta_de_imagenes)
+        )
+        return jsonify(
+            {
+                "guardadas": guardadas,
+                "rechazadas": rechazadas,
+                "escenas_sin_imagen": emparejamiento.escenas_sin_imagen,
+            }
+        )
+
+    @app.get("/p/<id_proyecto>/<path:ruta>")
+    def servir_archivo_de_proyecto(id_proyecto: str, ruta: str) -> Response:
+        # `carpeta_de_proyecto` valida el id con regex (cierra path traversal
+        # por ese lado); `send_from_directory` usa `safe_join` internamente y
+        # devuelve 404 si `ruta` intenta salirse de la carpeta.
+        carpeta = carpeta_de_proyecto(id_proyecto)
+        return send_from_directory(carpeta, ruta)
+
+
+def _ffmpeg_disponible() -> bool:
+    try:
+        encontrar_ffmpeg()
+    except ErrorDeSistema:
+        return False
+    return True
+
+
+def _proveedores_de_voz_disponibles() -> dict[str, bool]:
+    """Qué proveedores de voz están instalados en este entorno.
+
+    ``falso`` es siempre ``True`` (es parte de la stdlib de Kota, sin
+    dependencias); ``edge``/``azure`` se detectan sin importarlos de verdad
+    (``importlib.util.find_spec``), así que chequear el estado no dispara la
+    inicialización perezosa de ninguno de los dos.
+    """
+    return {
+        "falso": True,
+        "edge": _modulo_instalado("edge_tts"),
+        "azure": _modulo_instalado("azure.cognitiveservices.speech"),
+    }
+
+
+def _modulo_instalado(nombre_del_modulo: str) -> bool:
+    """``True`` si ``nombre_del_modulo`` se puede importar, sin importarlo.
+
+    ``find_spec`` con un nombre calificado (``azure.cognitiveservices.speech``)
+    intenta resolver cada paquete padre y levanta ``ModuleNotFoundError`` (no
+    devuelve ``None``) cuando el paquete de más arriba ni siquiera existe —
+    gotcha de ``importlib``. Se atrapa acá para que un extra no instalado
+    (``voz-edge``/``voz-azure``) nunca tire abajo ``/api/estado``.
+    """
+    try:
+        return importlib.util.find_spec(nombre_del_modulo) is not None
+    except ModuleNotFoundError:
+        return False
+
+
+def _es_imagen_valida(datos: bytes) -> bool:
+    """``True`` si ``datos`` son el contenido real de una imagen (Pillow).
+
+    No confía en la extensión del nombre de archivo: un ``.txt`` renombrado a
+    ``.png`` pasa el filtro de extensión pero no éste. ``Image.verify()``
+    consume el objeto (no se puede volver a leer), así que valida sobre los
+    bytes crudos, que son los que se escriben a disco si son válidos.
+    """
+    if not datos:
+        return False
+    try:
+        with Image.open(io.BytesIO(datos)) as imagen:
+            imagen.verify()
+    except Exception:  # noqa: BLE001 - cualquier fallo de Pillow es "no es imagen"
+        return False
+    return True

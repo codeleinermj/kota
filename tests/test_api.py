@@ -1,0 +1,222 @@
+"""Tests de la capa HTTP (``kota.api.app``).
+
+Pocos y puntuales: la lógica de dominio ya está probada en ``tests/core/``,
+así que acá solo se ejercita lo que agrega esta capa (validación de body,
+manejo de errores, límite de subida, path traversal), no la heurística de
+división de guion ni el emparejamiento de imágenes en detalle.
+"""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from kota.api.app import crear_app
+from kota.core.errores import ErrorDeSistema
+
+TEXTO_DE_UNA_ESCENA = "Hola mundo, esto es una prueba."
+"""Suficientemente corto para producir una única escena (número 1) con el
+``segundos_por_imagen`` por defecto."""
+
+
+@pytest.fixture
+def cliente(kota_datos_tmp):
+    app = crear_app()
+    app.config["TESTING"] = True
+    with app.test_client() as client:
+        yield client
+
+
+def _png_valido() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4), color="red").save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _crear_proyecto(cliente, nombre: str = "Mi video") -> str:
+    respuesta = cliente.post("/api/proyectos", json={"nombre": nombre})
+    assert respuesta.status_code == 201
+    return respuesta.get_json()["id"]
+
+
+# --- /api/estado ----------------------------------------------------------
+
+
+def test_estado_responde_200_con_forma_esperada(cliente):
+    respuesta = cliente.get("/api/estado")
+    assert respuesta.status_code == 200
+    cuerpo = respuesta.get_json()
+    assert isinstance(cuerpo["ffmpeg_disponible"], bool)
+    assert cuerpo["proveedores_de_voz"]["falso"] is True
+
+
+# --- /api/proyectos ---------------------------------------------------------
+
+
+def test_crear_proyecto_aparece_en_listado(cliente):
+    id_proyecto = _crear_proyecto(cliente, nombre="Video de prueba")
+
+    respuesta = cliente.get("/api/proyectos")
+    assert respuesta.status_code == 200
+    ids = [proyecto["id"] for proyecto in respuesta.get_json()]
+    assert id_proyecto in ids
+
+
+def test_cargar_proyecto_inexistente_404_con_codigo(cliente):
+    respuesta = cliente.get("/api/proyectos/deadbeef")
+    assert respuesta.status_code == 404
+    assert respuesta.get_json()["codigo"] == "proyecto_inexistente"
+
+
+# --- /api/proyectos/<id>/guion ----------------------------------------------
+
+
+def test_guardar_guion_sin_texto_400_sin_tocar_core(cliente, monkeypatch):
+    def _no_deberia_llamarse(id_proyecto):
+        raise AssertionError("un body inválido no debería llegar a core.cargar")
+
+    monkeypatch.setattr("kota.api.app.cargar", _no_deberia_llamarse)
+
+    respuesta = cliente.post("/api/proyectos/deadbeef/guion", json={"segundos_por_imagen": 3.0})
+    assert respuesta.status_code == 400
+    assert respuesta.get_json()["codigo"] == "datos_invalidos"
+
+
+def test_guardar_guion_segundos_no_numerico_400_sin_tocar_core(cliente, monkeypatch):
+    def _no_deberia_llamarse(id_proyecto):
+        raise AssertionError("un body inválido no debería llegar a core.cargar")
+
+    monkeypatch.setattr("kota.api.app.cargar", _no_deberia_llamarse)
+
+    respuesta = cliente.post(
+        "/api/proyectos/deadbeef/guion",
+        json={"texto": "hola", "segundos_por_imagen": "muchos"},
+    )
+    assert respuesta.status_code == 400
+    assert respuesta.get_json()["codigo"] == "datos_invalidos"
+
+
+def test_guardar_guion_valido_divide_y_persiste(cliente):
+    id_proyecto = _crear_proyecto(cliente)
+
+    respuesta = cliente.post(
+        f"/api/proyectos/{id_proyecto}/guion",
+        json={"texto": TEXTO_DE_UNA_ESCENA, "segundos_por_imagen": 3.0},
+    )
+    assert respuesta.status_code == 200
+    cuerpo = respuesta.get_json()
+    assert len(cuerpo["escenas"]) == 1
+    assert cuerpo["escenas"][0]["numero"] == 1
+
+    # Persistido: una segunda carga (fuera de la respuesta anterior) trae lo mismo.
+    recargado = cliente.get(f"/api/proyectos/{id_proyecto}").get_json()
+    assert len(recargado["escenas"]) == 1
+    assert recargado["guion"] == TEXTO_DE_UNA_ESCENA
+
+
+# --- /api/proyectos/<id>/pedido ---------------------------------------------
+
+
+def test_pedido_devuelve_texto_y_soporta_descarga(cliente):
+    id_proyecto = _crear_proyecto(cliente)
+    cliente.post(
+        f"/api/proyectos/{id_proyecto}/guion",
+        json={"texto": TEXTO_DE_UNA_ESCENA},
+    )
+
+    respuesta = cliente.get(f"/api/proyectos/{id_proyecto}/pedido")
+    assert respuesta.status_code == 200
+    assert "1." in respuesta.get_json()["pedido"]
+
+    descarga = cliente.get(f"/api/proyectos/{id_proyecto}/pedido?descargar=1")
+    assert descarga.status_code == 200
+    assert "attachment" in descarga.headers["Content-Disposition"]
+
+
+# --- /api/proyectos/<id>/imagenes -------------------------------------------
+
+
+def test_subir_imagen_valida_se_empareja_con_la_escena(cliente):
+    id_proyecto = _crear_proyecto(cliente)
+    cliente.post(
+        f"/api/proyectos/{id_proyecto}/guion",
+        json={"texto": TEXTO_DE_UNA_ESCENA},
+    )
+
+    respuesta = cliente.post(
+        f"/api/proyectos/{id_proyecto}/imagenes",
+        data={"imagenes": (io.BytesIO(_png_valido()), "1.png")},
+        content_type="multipart/form-data",
+    )
+    assert respuesta.status_code == 200
+    cuerpo = respuesta.get_json()
+    assert cuerpo["guardadas"] == ["1.png"]
+    assert cuerpo["escenas_sin_imagen"] == []
+
+    servido = cliente.get(f"/p/{id_proyecto}/imagenes/1.png")
+    assert servido.status_code == 200
+    assert servido.data == _png_valido()
+
+
+def test_subir_archivo_que_no_es_imagen_de_verdad_es_rechazado(cliente):
+    id_proyecto = _crear_proyecto(cliente)
+
+    respuesta = cliente.post(
+        f"/api/proyectos/{id_proyecto}/imagenes",
+        data={"imagenes": (io.BytesIO(b"esto no es un png, es texto plano"), "1.png")},
+        content_type="multipart/form-data",
+    )
+    assert respuesta.status_code == 200
+    cuerpo = respuesta.get_json()
+    assert cuerpo["guardadas"] == []
+    assert cuerpo["rechazadas"] == ["1.png"]
+
+
+def test_subir_imagen_mas_grande_que_el_limite_es_rechazada(kota_datos_tmp):
+    app = crear_app(max_subida_bytes=200)
+    app.config["TESTING"] = True
+    with app.test_client() as cliente:
+        id_proyecto = _crear_proyecto(cliente)
+        contenido_grande = _png_valido() + b"0" * 2000
+
+        respuesta = cliente.post(
+            f"/api/proyectos/{id_proyecto}/imagenes",
+            data={"imagenes": (io.BytesIO(contenido_grande), "1.png")},
+            content_type="multipart/form-data",
+        )
+        assert respuesta.status_code == 413
+        assert respuesta.get_json()["codigo"] == "archivo_demasiado_grande"
+
+
+# --- /p/<id>/<ruta> -----------------------------------------------------------
+
+
+def test_path_traversal_no_sirve_nada_fuera_de_la_carpeta(cliente, kota_datos_tmp: Path):
+    secreto = kota_datos_tmp / "secreto.txt"
+    secreto.write_text("no deberías poder leer esto", encoding="utf-8")
+    id_proyecto = _crear_proyecto(cliente)
+
+    respuesta = cliente.get(f"/p/{id_proyecto}/../../secreto.txt")
+    assert respuesta.status_code == 404
+    assert b"no deber" not in respuesta.data
+
+
+# --- Errores de sistema -------------------------------------------------------
+
+
+def test_error_de_sistema_no_filtra_el_mensaje_interno(cliente, monkeypatch):
+    detalle_interno = "fallo en C:/ruta/interna/secreta/del/servidor"
+
+    def _cargar_que_falla(id_proyecto):
+        raise ErrorDeSistema(detalle_interno, codigo="fallo_simulado")
+
+    monkeypatch.setattr("kota.api.app.cargar", _cargar_que_falla)
+
+    respuesta = cliente.get("/api/proyectos/deadbeef")
+    assert respuesta.status_code == 500
+    cuerpo = respuesta.get_json()
+    assert cuerpo["codigo"] == "fallo_simulado"
+    assert detalle_interno not in respuesta.get_data(as_text=True)

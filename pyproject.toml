@@ -25,17 +25,17 @@ classifiers = [
 # Pydantic: modelo `Proyecto` versionado (change core-proyecto-y-esquema).
 # imageio-ffmpeg: trae un binario de FFmpeg listo (con libass, loudnorm,
 # sidechaincompress, libx264 — verificado a mano) como fallback cuando no hay
-# FFmpeg en el PATH del sistema (change core-ejecutor-ffmpeg). Flask llega en
-# un change posterior.
-dependencies = ["pydantic>=2.12,<3", "imageio-ffmpeg>=0.5,<1"]
+# FFmpeg en el PATH del sistema (change core-ejecutor-ffmpeg).
+# Flask: capa HTTP que expone kota.core al asistente web (change
+# api-http-y-validacion). Pillow: valida el *contenido* real de una imagen
+# subida (no solo su extensión) antes de guardarla — el hueco que tenía el
+# boceto (`videofacil/app.py`).
+dependencies = ["pydantic>=2.12,<3", "imageio-ffmpeg>=0.5,<1", "flask>=3.0,<4", "pillow>=11.0"]
 
 [project.optional-dependencies]
 dev = [
     "ruff>=0.6,<1.0",
     "pytest>=8.0,<9.0",
-    # Pillow: solo para poder importar `motor.subtitulos` del boceto en videofacil
-    # (tests/caracterizacion_boceto). No es dependencia de kota.
-    "pillow>=11.0",
 ]
 # edge-tts: voces neuronales de Microsoft, gratis (change core-voz-enchufable).
 # Opcional a propósito: el núcleo de kota (proyecto, guion, escenas, imágenes) no
