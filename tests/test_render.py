@@ -14,13 +14,14 @@ import random
 import struct
 import subprocess
 import threading
+import time
 import wave
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
-from kota.core import render
+from kota.core import ffmpeg, render
 from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 from kota.core.esquema import Escena
 from kota.core.ffmpeg import ejecutar_ffmpeg, encontrar_ffmpeg
@@ -329,6 +330,48 @@ def test_renderizar_en_paralelo_da_el_mismo_resultado_que_secuencial(tmp_path: P
     assert _duracion_de(destino) == pytest.approx(plan.duracion_total, abs=0.2)
 
 
+def test_renderizar_en_paralelo_pasa_cancelar_a_cada_toma(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """El branch de `ThreadPoolExecutor` (`max_workers>1`) también propaga `cancelar`.
+
+    La cancelación real (matar el proceso en curso) depende de que cada toma
+    reciba el mismo `threading.Event`, sin importar si corre secuencial o en
+    uno de los workers del pool.
+    """
+    imagenes = {n: _imagen_de_prueba(tmp_path / f"{n}.png") for n in range(1, 4)}
+    escenas = [Escena(numero=n, texto=f"Escena {n}.") for n in range(1, 4)]
+    fps = 10
+    plan = construir_plan_de_render(
+        escenas, [0.2] * 3, [[] for _ in escenas], imagenes=imagenes, fps=fps
+    )
+    narracion = _wav_de_silencio(tmp_path / "narracion.wav", plan.duracion_total)
+
+    cancelares_recibidos: list[threading.Event | None] = []
+    original = render.renderizar_toma
+
+    def _renderizar_toma_y_registrar(toma, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        cancelares_recibidos.append(kwargs.get("cancelar"))
+        return original(toma, *args, **kwargs)
+
+    monkeypatch.setattr(render, "renderizar_toma", _renderizar_toma_y_registrar)
+
+    cancelar = threading.Event()
+    render.renderizar(
+        plan,
+        tmp_path / "trabajo",
+        tmp_path / "paralelo2.mp4",
+        narracion=narracion,
+        ancho=64,
+        alto=64,
+        max_workers=2,
+        cancelar=cancelar,
+    )
+
+    assert len(cancelares_recibidos) == 3
+    assert all(recibido is cancelar for recibido in cancelares_recibidos)
+
+
 def test_avisar_progreso_se_llama_una_vez_por_toma_completada(tmp_path: Path) -> None:
     """`avisar_progreso(hechas, total)` es el enganche que usa `kota.api.trabajos`."""
     imagenes = {n: _imagen_de_prueba(tmp_path / f"{n}.png") for n in range(1, 3)}
@@ -356,11 +399,13 @@ def test_avisar_progreso_se_llama_una_vez_por_toma_completada(tmp_path: Path) ->
 def test_renderizar_con_cancelacion_corta_entre_tomas(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Cancelar a mitad de camino corta el render: las tomas siguientes no arrancan.
+    """Cancelar corta el render: ninguna toma posterior a la cancelación arranca.
 
-    Ver la decisión de diseño en el docstring de `render.renderizar`: la
-    cancelación es "entre tomas", no mata un proceso de FFmpeg en curso. Acá
-    se simula "el usuario canceló mientras se renderizaba la toma 1" seteando
+    Este test cubre el chequeo barato "entre tomas" (`renderizar_toma` está
+    mockeado acá, así que no llega a ejercitar la muerte real del proceso de
+    FFmpeg -- eso lo cubre `test_ffmpeg.py` y
+    `test_renderizar_mata_el_proceso_de_ffmpeg_a_mitad_de_una_toma` más abajo).
+    Se simula "el usuario canceló mientras se renderizaba la toma 1" seteando
     el evento desde dentro de un `renderizar_toma` envuelto, y se verifica que
     la toma 2 (y las siguientes) nunca se ejecutan.
     """
@@ -398,6 +443,54 @@ def test_renderizar_con_cancelacion_corta_entre_tomas(
     assert tomas_ejecutadas == [1]  # ninguna toma después de la cancelación corrió
     assert not (tmp_path / "salida.mp4").exists()
     assert not (tmp_path / "trabajo").exists()  # limpieza garantizada igual que en éxito
+
+
+def test_renderizar_mata_el_proceso_de_ffmpeg_a_mitad_de_una_toma(tmp_path: Path) -> None:
+    """Cancelar a mitad de la PRIMERA toma en curso (no entre tomas) también corta rápido.
+
+    A diferencia de `test_renderizar_con_cancelacion_corta_entre_tomas` (que
+    mockea `renderizar_toma` y nunca llega a tocar FFmpeg), acá corre FFmpeg
+    de verdad de punta a punta: dos tomas de duración generosa a resolución
+    real, y `cancelar` se activa desde otro hilo mientras la primera sigue
+    codificando. Es la prueba de que el arreglo de raíz (matar el proceso en
+    curso, no solo dejar de arrancar el siguiente) funciona a través de todo
+    `renderizar()`, no solo en `ejecutar_ffmpeg` en aislamiento.
+    """
+    imagenes = {
+        1: _imagen_de_prueba(tmp_path / "1.png"),
+        2: _imagen_de_prueba(tmp_path / "2.png"),
+    }
+    escenas = [Escena(numero=1, texto="Escena 1."), Escena(numero=2, texto="Escena 2.")]
+    fps = 24
+    # Duración/resolución generosas: si las dos tomas corrieran completas
+    # tardarían bastante más que la ventana de cancelación (~0.4s) más el
+    # margen de este assert.
+    plan = construir_plan_de_render(
+        escenas, [6.0, 6.0], [[] for _ in escenas], imagenes=imagenes, fps=fps
+    )
+    narracion = _wav_de_silencio(tmp_path / "narracion.wav", plan.duracion_total)
+
+    cancelar = threading.Event()
+    threading.Timer(0.4, cancelar.set).start()
+
+    inicio = time.monotonic()
+    with pytest.raises(ErrorDeUsuario) as excepcion:
+        render.renderizar(
+            plan,
+            tmp_path / "trabajo",
+            tmp_path / "salida.mp4",
+            narracion=narracion,
+            ancho=960,
+            alto=540,
+            ajustes_de_textura=render.AjustesDeTextura(activada=True),
+            cancelar=cancelar,
+        )
+    transcurrido = time.monotonic() - inicio
+
+    assert excepcion.value.codigo == "render_cancelado"
+    assert transcurrido < 5.0  # muy por debajo de lo que tardarían las dos tomas completas
+    assert not (tmp_path / "salida.mp4").exists()
+    assert not (tmp_path / "trabajo").exists()  # el `finally` de `renderizar` corrió igual
 
 
 def test_renderizar_toma_pasa_threads_a_ffmpeg(
@@ -442,6 +535,41 @@ def test_renderizar_toma_usa_un_timeout_corto_para_cancelar_rapido(
 
     assert kwargs_capturados["timeout"] == render.TIMEOUT_POR_TOMA
     assert render.TIMEOUT_POR_TOMA < 120  # bien por debajo del timeout genérico (600s)
+
+
+def test_renderizar_toma_pasa_cancelar_a_ejecutar_ffmpeg(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`cancelar` tiene que llegar tal cual hasta `ejecutar_ffmpeg` (no perderse en el camino)."""
+    kwargs_capturados: dict[str, object] = {}
+
+    def _ejecutar_falso(argumentos: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        kwargs_capturados.update(kwargs)
+        Path(argumentos[-1]).write_bytes(b"\x00")
+        return subprocess.CompletedProcess(argumentos, 0)
+
+    monkeypatch.setattr(render, "ejecutar_ffmpeg", _ejecutar_falso)
+
+    cancelar = threading.Event()
+    toma = PlanDeToma(
+        numero_de_escena=1, imagen=None, cuadro_inicial=0, cuadros=3, inicio=0.0, fin=0.3
+    )
+    render.renderizar_toma(toma, 64, 64, 10, None, tmp_path / "t.mp4", cancelar=cancelar)
+
+    assert kwargs_capturados["cancelar"] is cancelar
+
+
+def test_render_cancelado_es_el_mismo_codigo_en_ffmpeg_y_en_render() -> None:
+    """`render.RENDER_CANCELADO` reexporta la constante de `ffmpeg.py`, no una copia separada.
+
+    Ver el comentario junto a la reexportación en `render.py`: la cancelación
+    detectada *entre* tomas (`render.py`) y la detectada *durante* una toma
+    (`ffmpeg.ejecutar_ffmpeg`, matando el proceso) tienen que dar el mismo
+    `codigo`, para que quien atrapa el error no tenga que distinguir de dónde
+    vino.
+    """
+    assert render.RENDER_CANCELADO is ffmpeg.RENDER_CANCELADO
+    assert render.RENDER_CANCELADO == "render_cancelado"
 
 
 # --- Movimiento doodle (change `doodle-movimiento`) ----------------------------

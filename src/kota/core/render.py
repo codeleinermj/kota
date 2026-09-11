@@ -127,7 +127,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
-from kota.core.ffmpeg import ejecutar_ffmpeg
+from kota.core.ffmpeg import RENDER_CANCELADO, ejecutar_ffmpeg
 from kota.core.plan_de_render import PlanDeRender, PlanDeSubtitulo, PlanDeToma
 from kota.core.registro import obtener_logger
 from kota.core.sonidos import obtener_pop_cacheado
@@ -376,17 +376,19 @@ TIMEOUT_POR_TOMA = 60.0
 *una sola toma* (:func:`renderizar_toma`) — más corto que
 :data:`~kota.core.ffmpeg.TIMEOUT_POR_DEFECTO` (600s) a propósito.
 
-La cancelación (``cancelacion-real``) se chequea **entre tomas**: si una
-toma se cuelga, ese es el tiempo máximo que un usuario espera después de
-apretar "Cancelar" antes de que el timeout la mate y el chequeo de
-cancelación de la siguiente iteración corte el resto. 600s (10 min) era
-un techo real y preocupante para alguien sin conocimientos técnicos que
-cancela y reintenta varias veces. Una toma es un clip de segundos (una
-escena entera, no el video completo) codificado con ``libx264 -preset
-faster`` — 60s es generoso incluso a resolución completa en una máquina
-modesta; si algo tarda más que eso, algo ya está mal (imagen corrupta,
-filtro colgado) y cortar ahí es lo correcto, no una toma lenta pero sana
-que se corte de casualidad.
+Ya no es lo único que acota cuánto espera alguien que cancela mientras una
+toma está colgada (change ``cancelacion-real-mata-proceso``):
+:func:`renderizar_toma` le pasa el ``cancelar`` de :func:`renderizar` a
+``ejecutar_ffmpeg``, que mata el proceso en curso apenas lo ve activado
+(polling corto, ver el docstring de ese módulo) — cancelar corta en el
+orden de décimas de segundo, no de :data:`TIMEOUT_POR_TOMA`. Este timeout
+sigue siendo la red de seguridad para el caso en que **nadie** canceló pero
+la toma igual se cuelga sola (imagen corrupta, filtro en loop): una toma es
+un clip de segundos (una escena entera, no el video completo) codificado
+con ``libx264 -preset faster`` — 60s es generoso incluso a resolución
+completa en una máquina modesta; si algo tarda más que eso, algo ya está
+mal y cortar ahí es lo correcto, no una toma lenta pero sana que se corte
+de casualidad.
 
 Los demás usos de :func:`~kota.core.ffmpeg.ejecutar_ffmpeg` en este módulo
 (:func:`unir_tomas`, :func:`mezclar_audio`) siguen con el timeout por
@@ -424,10 +426,11 @@ sin afectar de forma perceptible una narración real."""
 
 _UNION_SIN_TOMAS = "union_sin_tomas"
 _NARRACION_REQUERIDA = "narracion_requerida"
-RENDER_CANCELADO = "render_cancelado"
-"""``codigo`` del :class:`ErrorDeUsuario` que levanta :func:`renderizar` cuando
-``cancelar`` se activó (change ``cancelacion-real``). Es ``ErrorDeUsuario`` y no
-``ErrorDeSistema`` porque no es una falla: es la acción que el usuario pidió."""
+# RENDER_CANCELADO vive en `kota.core.ffmpeg` (importado arriba) y se reexpone
+# acá con el mismo nombre por compatibilidad: es el mismo `codigo` tanto si la
+# cancelación se detecta *entre* tomas (este módulo, más abajo) como si se
+# detecta *durante* una toma (`ejecutar_ffmpeg`, matando el proceso en curso;
+# ver el docstring de `renderizar`, parámetro `cancelar`).
 
 
 def _ruta_para_filtro(ruta: Path) -> str:
@@ -577,6 +580,7 @@ def renderizar_toma(
     ajustes_de_subtitulos: AjustesDeSubtitulos | None = None,
     ajustes_de_textura: AjustesDeTextura | None = None,
     semilla: int = 0,
+    cancelar: threading.Event | None = None,
 ) -> None:
     """Renderiza una toma: imagen (o fondo liso) + movimiento + textura + subtítulos quemados.
 
@@ -622,9 +626,17 @@ def renderizar_toma(
             toma tenga su propia secuencia de azar, determinística por
             proyecto. Sin efecto si el modo no es :data:`MODO_POP_Y_ZOOM` o
             la toma no tiene sacudida activada.
+        cancelar: Se pasa tal cual a
+            :func:`~kota.core.ffmpeg.ejecutar_ffmpeg` (change
+            ``cancelacion-real-mata-proceso``): si se activa mientras el
+            proceso de FFmpeg de *esta* toma está corriendo, lo mata. ``None``
+            (el default) es "sin cancelación", igual que antes de este
+            change.
 
     Levanta:
         ErrorDeSistema: lo que levante :func:`~kota.core.ffmpeg.ejecutar_ffmpeg`.
+        ErrorDeUsuario: con ``codigo=`` :data:`RENDER_CANCELADO` si
+            ``cancelar`` se activó mientras se renderizaba esta toma.
     """
     duracion = plan_toma.cuadros / fps
     ajustes = ajustes_de_movimiento or AjustesDeMovimiento()
@@ -709,7 +721,7 @@ def renderizar_toma(
     if hilos_de_encoder is not None:
         argumentos += ["-threads", str(hilos_de_encoder)]
     argumentos.append(str(destino))
-    ejecutar_ffmpeg(argumentos, timeout=TIMEOUT_POR_TOMA)
+    ejecutar_ffmpeg(argumentos, timeout=TIMEOUT_POR_TOMA, cancelar=cancelar)
 
 
 def unir_tomas(rutas_de_tomas: list[Path], destino: Path) -> None:
@@ -1019,28 +1031,48 @@ def renderizar(
             efecto en el render en sí: es el enganche que usa la capa HTTP
             (``kota.api.trabajos``) para actualizar el progreso que ve el
             usuario, sin que este módulo sepa nada de HTTP ni de trabajos.
-        cancelar: Cancelación cooperativa (change ``cancelacion-real``). Si no
-            es ``None``, se chequea **entre tomas** (nunca a mitad de una toma
-            en curso): antes de arrancar cada toma que todavía no se lanzó, si
-            ``cancelar.is_set()`` es verdadero se levanta
-            :class:`~kota.core.errores.ErrorDeUsuario` con
-            ``codigo="render_cancelado"`` sin invocar FFmpeg para ella.
+        cancelar: Cancelación real (change ``cancelacion-real-mata-proceso``,
+            sobre la base cooperativa de ``cancelacion-real``). Si no es
+            ``None``, se chequea en dos niveles:
 
-            Decisión de diseño: se eligió cancelar **entre tomas** y no matar
-            el proceso de FFmpeg de la toma en curso. Extender
-            :func:`~kota.core.ffmpeg.ejecutar_ffmpeg` para poder matar un
-            ``Popen`` a mitad de camino es viable (el módulo ya lo anticipa,
-            ver su docstring) pero es una superficie nueva (manejo de
-            señales/``Popen.kill()`` multiplataforma, sincronización con
-            ``subprocess.run(timeout=...)``) que no hace falta para que
-            "cancelado" sea **verdad**: con ``max_workers=None`` (secuencial,
-            el modo por defecto) cada toma tarda del orden de segundos, así
-            que cancelar dejar de consumir CPU en poco tiempo real sin tocar
-            ``ffmpeg.py``. En modo paralelo (``max_workers>1``) las tomas que
+            1. **Entre tomas**: antes de arrancar cada toma que todavía no se
+               lanzó, si ``cancelar.is_set()`` es verdadero se levanta
+               :class:`~kota.core.errores.ErrorDeUsuario` con
+               ``codigo=`` :data:`RENDER_CANCELADO` sin invocar FFmpeg para
+               ella. Esto es lo único que hacía antes de este change.
+            2. **Durante la toma en curso**: el mismo ``cancelar`` se pasa
+               tal cual a cada :func:`renderizar_toma`, que se lo pasa a
+               :func:`~kota.core.ffmpeg.ejecutar_ffmpeg` — ahí es donde de
+               verdad se mata el proceso de FFmpeg (``terminate()``, con
+               ``kill()`` de respaldo) apenas ``cancelar.is_set()`` es
+               verdadero, sin esperar a que la toma termine sola ni a que
+               venza :data:`TIMEOUT_POR_TOMA`.
+
+            Decisión de diseño — reemplaza la versión anterior de este
+            docstring, que documentaba "se eligió cancelar entre tomas y no
+            matar el proceso en curso" como decisión deliberada (el
+            argumento era que, con tomas de un par de segundos, esperar a
+            que termine sola ya dejaba de consumir CPU en poco tiempo real,
+            y que matar un ``Popen`` a mitad de camino era "una superficie
+            nueva" que no hacía falta). Ese argumento no cubría el caso real
+            que motivó este change: una toma que se **cuelga** (imagen
+            corrupta, filtro en loop) seguía corriendo hasta
+            :data:`TIMEOUT_POR_TOMA` (60s) después de apretar "Cancelar", y
+            un usuario sin conocimientos técnicos que cancela y reintenta
+            varias veces podía ver varios procesos de FFmpeg acumulados en
+            el Administrador de tareas mientras tanto. La superficie nueva
+            resultó chica y quedó **acotada a**
+            :func:`~kota.core.ffmpeg.ejecutar_ffmpeg` — polling corto con
+            ``Popen.communicate(timeout=...)`` + ``terminate()``→``kill()``,
+            sin ``multiprocessing`` ni manejo de señales POSIX (en Windows,
+            ``terminate()`` ya es ``TerminateProcess``, el mecanismo
+            estándar y suficiente para matar ``ffmpeg.exe``): ni este
+            módulo ni :mod:`kota.api.trabajos` necesitaron aprender qué es
+            un ``Popen``. En modo paralelo (``max_workers>1``) las tomas que
             ``ThreadPoolExecutor.map`` ya empezó a ejecutar en un worker
-            terminan (hasta ``max_workers`` de ellas), pero ninguna toma nueva
-            arranca: el chequeo ocurre al principio de cada llamada, dentro
-            del hilo que la ejecuta, no al momento de encolarla.
+            también se cancelan de la misma forma (cada una corre su propio
+            ``ejecutar_ffmpeg`` con el mismo ``cancelar``); ninguna toma
+            nueva arranca, igual que antes.
         ajustes_de_movimiento: Se pasa tal cual a cada :func:`renderizar_toma`,
             junto con ``plan.semilla`` (change ``doodle-movimiento``). ``None``
             (el default) da el "zoom suave" de siempre.
@@ -1097,9 +1129,11 @@ def renderizar(
         def _renderizar_una(indice_y_toma: tuple[int, PlanDeToma]) -> None:
             indice, toma = indice_y_toma
             if cancelar is not None and cancelar.is_set():
-                # Cancelación entre tomas: esta toma ni arranca (ver el
-                # docstring de `renderizar` sobre por qué es "entre tomas" y
-                # no "mata el proceso en curso").
+                # Chequeo barato "entre tomas": si ya se canceló antes de
+                # llegar acá, ni siquiera arrancamos el proceso de FFmpeg de
+                # esta toma. Si se cancela DESPUÉS de este punto, es
+                # `renderizar_toma` -> `ejecutar_ffmpeg` quien mata el
+                # proceso en curso (ver el docstring de `renderizar`).
                 raise ErrorDeUsuario(
                     "El render se canceló.",
                     codigo=RENDER_CANCELADO,
@@ -1123,6 +1157,7 @@ def renderizar(
                 ajustes_de_subtitulos=ajustes_de_subtitulos,
                 ajustes_de_textura=ajustes_de_textura,
                 semilla=plan.semilla,
+                cancelar=cancelar,
             )
             logger.debug(
                 "Toma %s/%s renderizada (escena %s).",
