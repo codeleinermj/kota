@@ -330,6 +330,15 @@ def renderizar_carpeta(
             ``sin_imagenes``, más lo que levanten la división de escenas o el
             proveedor de voz.
         ErrorDeSistema: lo que levanten la síntesis, el plan de render o FFmpeg.
+
+    Alcance de presets (change ``conectar-presets``, decisión mía): esta
+    función sigue sin aceptar un ``preset_id``/``--preset``, aunque el
+    ``Proyecto`` que carga ya tiene el campo (misma migración que el modo
+    web). Se difirió a propósito: este modo "carpeta local" no tiene UI para
+    listar presets, y el pedido del change prioriza el asistente web
+    (``PLAN.md`` no menciona el CLI para Fase 3). Agregar el flag es barato
+    después —``obtener_preset`` + ``aplicar_preset_a_ajustes_de_render`` ya
+    existen— pero sumarlo acá sin necesidad infla este change.
     """
     carpeta = Path(carpeta)
     if not carpeta.is_dir():

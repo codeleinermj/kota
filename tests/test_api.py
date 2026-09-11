@@ -16,6 +16,7 @@ from PIL import Image
 
 from kota.api.app import crear_app
 from kota.core.errores import ErrorDeSistema
+from kota.estilos.catalogo import ID_STICKMAN_DOODLE, listar_presets
 
 TEXTO_DE_UNA_ESCENA = "Hola mundo, esto es una prueba."
 """Suficientemente corto para producir una única escena (número 1) con el
@@ -274,3 +275,41 @@ def test_get_estado_no_se_ve_afectado_por_la_verificacion_de_origen(cliente):
     """La verificación solo aplica a mutaciones: un GET con Origin externo pasa igual."""
     respuesta = cliente.get("/api/estado", headers={"Origin": "http://evil.com"})
     assert respuesta.status_code == 200
+
+
+# --- /api/estilos, /api/proyectos/<id>/preset (change `conectar-presets`) ---
+
+
+def test_listar_estilos_devuelve_los_presets_del_catalogo(cliente):
+    respuesta = cliente.get("/api/estilos")
+
+    assert respuesta.status_code == 200
+    ids = {preset["id"] for preset in respuesta.get_json()}
+    assert ids == {preset.id for preset in listar_presets()}
+
+
+def test_establecer_preset_valido_lo_guarda_en_el_proyecto(cliente):
+    id_proyecto = _crear_proyecto(cliente)
+
+    respuesta = cliente.post(
+        f"/api/proyectos/{id_proyecto}/preset", json={"preset_id": ID_STICKMAN_DOODLE}
+    )
+
+    assert respuesta.status_code == 200
+    assert respuesta.get_json()["preset_id"] == ID_STICKMAN_DOODLE
+    # Se persiste de verdad: releer el proyecto lo confirma.
+    releido = cliente.get(f"/api/proyectos/{id_proyecto}")
+    assert releido.get_json()["preset_id"] == ID_STICKMAN_DOODLE
+
+
+def test_establecer_preset_inexistente_devuelve_404_sin_guardar(cliente):
+    id_proyecto = _crear_proyecto(cliente)
+
+    respuesta = cliente.post(
+        f"/api/proyectos/{id_proyecto}/preset", json={"preset_id": "no-existe"}
+    )
+
+    assert respuesta.status_code == 404
+    assert respuesta.get_json()["codigo"] == "preset_no_encontrado"
+    releido = cliente.get(f"/api/proyectos/{id_proyecto}")
+    assert releido.get_json()["preset_id"] is None

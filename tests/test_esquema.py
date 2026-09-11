@@ -296,22 +296,24 @@ def test_proyecto_solo_con_campos_de_v1_obtiene_los_defaults_de_v2() -> None:
 # --- v2: migración 1 -> 2 ----------------------------------------------------
 
 
-def test_schema_version_es_2() -> None:
-    assert SCHEMA_VERSION == 2
+def test_schema_version_es_3() -> None:
+    assert SCHEMA_VERSION == 3
 
 
 def test_migracion_1_a_2_esta_registrada_en_el_registro_global() -> None:
     assert 1 in esquema._MIGRACIONES
 
 
-def test_migrar_fixture_v1_da_v2_con_los_cuatro_defaults(proyecto_v1_datos: dict) -> None:
+def test_migrar_fixture_v1_da_v3_con_todos_los_defaults(proyecto_v1_datos: dict) -> None:
+    """`migrar()` sin `version_objetivo` encadena 1->2->3: el fixture v1 termina en v3."""
     migrado = migrar(proyecto_v1_datos)
 
-    assert migrado["schema_version"] == 2
+    assert migrado["schema_version"] == SCHEMA_VERSION
     assert migrado["guion"] == ""
     assert migrado["escenas"] == []
     assert migrado["segundos_por_imagen"] == SEGUNDOS_POR_IMAGEN_POR_DEFECTO
     assert migrado["pedido_generado_en"] is None
+    assert migrado["preset_id"] is None
 
 
 def test_migrar_fixture_v1_no_toca_los_campos_de_v1(proyecto_v1_datos: dict) -> None:
@@ -327,6 +329,43 @@ def test_migrar_fixture_v1_no_toca_los_campos_de_v1(proyecto_v1_datos: dict) -> 
 def test_proyecto_construido_desde_el_fixture_migrado_es_valido(proyecto_v1_datos: dict) -> None:
     proyecto = Proyecto(**migrar(proyecto_v1_datos))
 
-    assert proyecto.schema_version == 2
+    assert proyecto.schema_version == SCHEMA_VERSION
     assert proyecto.id == "a1b2c3d4"
     assert proyecto.escenas == []
+    assert proyecto.preset_id is None
+
+
+# --- v3: migración 2 -> 3 (change `conectar-presets`) ------------------------
+
+
+def test_migracion_2_a_3_esta_registrada_en_el_registro_global() -> None:
+    assert 2 in esquema._MIGRACIONES
+
+
+def test_migrar_v2_a_v3_agrega_preset_id_none() -> None:
+    """Un proyecto v2 (sin `preset_id`, del schema anterior a este change) migra
+    con `preset_id=None`: sin preset elegido, exactamente el comportamiento de
+    antes de `conectar-presets`."""
+    datos_v2 = {
+        "schema_version": 2,
+        "id": "a1b2c3d4",
+        "nombre": "Proyecto viejo de la v2",
+        "creado": "2026-03-01T14:22:05.123000Z",
+        "guion": "",
+        "segundos_por_imagen": SEGUNDOS_POR_IMAGEN_POR_DEFECTO,
+        "escenas": [],
+        "pedido_generado_en": None,
+    }
+
+    migrado = migrar(datos_v2)
+
+    assert migrado["schema_version"] == 3
+    assert migrado["preset_id"] is None
+    proyecto = Proyecto(**migrado)
+    assert proyecto.preset_id is None
+
+
+def test_proyecto_con_preset_id_valido_se_construye() -> None:
+    proyecto = _proyecto(preset_id="stickman-doodle")
+
+    assert proyecto.preset_id == "stickman-doodle"

@@ -176,16 +176,17 @@ def test_cargar_proyecto_v1_real_migra_a_v2_con_backup_y_reescribe_el_json(
 
     cargado = proyecto.cargar("a1b2c3d4")
 
-    assert cargado.schema_version == SCHEMA_VERSION == 2
+    assert cargado.schema_version == SCHEMA_VERSION
     assert cargado.guion == ""
     assert cargado.escenas == []
     assert cargado.segundos_por_imagen == SEGUNDOS_POR_IMAGEN_POR_DEFECTO
     assert cargado.pedido_generado_en is None
+    assert cargado.preset_id is None
     assert cargado.nombre == "Proyecto viejo de la v1"
 
     backup = carpeta / "proyecto.v1.bak"
     assert backup.read_text(encoding="utf-8") == proyecto_v1_json
 
     datos_en_disco = json.loads((carpeta / "proyecto.json").read_text(encoding="utf-8"))
-    assert datos_en_disco["schema_version"] == 2
+    assert datos_en_disco["schema_version"] == SCHEMA_VERSION
     assert datos_en_disco["escenas"] == []

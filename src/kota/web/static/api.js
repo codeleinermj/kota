@@ -85,6 +85,11 @@ export const api = {
 
   obtenerPedido: (idProyecto) => json(`/api/proyectos/${idProyecto}/pedido`),
 
+  listarEstilos: () => json("/api/estilos"),
+
+  establecerPreset: (idProyecto, presetId) =>
+    json(`/api/proyectos/${idProyecto}/preset`, cuerpoJson({ preset_id: presetId })),
+
   urlDescargaPedido: (idProyecto) => `/api/proyectos/${idProyecto}/pedido?descargar=1`,
 
   subirImagenes: (idProyecto, archivos) => {

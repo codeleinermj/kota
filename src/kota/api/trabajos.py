@@ -51,8 +51,10 @@ from kota.core.imagenes import emparejar_por_numero, listar_imagenes
 from kota.core.plan_de_render import FPS_POR_DEFECTO, construir_plan_de_render
 from kota.core.proyecto import cargar, carpeta_de_proyecto
 from kota.core.registro import obtener_logger
-from kota.core.render import renderizar
+from kota.core.render import AjustesDeMovimiento, renderizar
 from kota.core.subtitulos_ass import ALTO_16_9, ANCHO_16_9
+from kota.estilos.catalogo import obtener_preset
+from kota.estilos.interprete import aplicar_preset_a_ajustes_de_render
 from kota.providers.base import PalabraConTiempo, ProveedorDeVoz
 from kota.providers.cache import sintetizar_con_cache
 from kota.providers.tiempos import repartir_palabras_por_silabas
@@ -321,6 +323,15 @@ def ejecutar_render_en_hilo(
         proyecto: Proyecto = cargar(id_proyecto)
         carpeta = carpeta_de_proyecto(id_proyecto)
 
+        # Preset elegido (change `conectar-presets`): `preset_id is None` es
+        # "sin preset" y deja `ajustes_de_movimiento=None`, que es
+        # exactamente el default de `render.renderizar` (zoom suave, sin
+        # cambios de comportamiento respecto de antes de este change).
+        ajustes_de_movimiento: AjustesDeMovimiento | None = None
+        if proyecto.preset_id is not None:
+            preset = obtener_preset(proyecto.preset_id)
+            ajustes_de_movimiento = aplicar_preset_a_ajustes_de_render(preset).movimiento
+
         trabajo.actualizar(porcentaje=2.0, mensaje="Emparejando imágenes...")
         emparejamiento = emparejar_por_numero(
             proyecto.escenas, listar_imagenes(carpeta / _NOMBRE_CARPETA_DE_IMAGENES)
@@ -384,6 +395,7 @@ def ejecutar_render_en_hilo(
             alto=alto,
             avisar_progreso=_avisar_progreso,
             cancelar=trabajo.cancelar,
+            ajustes_de_movimiento=ajustes_de_movimiento,
         )
 
         trabajo.marcar_completado(destino)

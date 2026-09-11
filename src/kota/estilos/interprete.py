@@ -25,13 +25,16 @@ ya acepta :func:`~kota.core.render.renderizar_toma`/
 real es tan simple como
 ``render.renderizar(..., ajustes_de_movimiento=ajustes.movimiento)``.
 
-Alcance de **este** change: solo el puente ``Preset -> AjustesDeMovimiento``.
-Elegir qué preset usa cada proyecto (una entrada en la UI, un campo nuevo y
-su migración en :class:`~kota.core.esquema.Proyecto`) sigue sin existir —eso
-es scope de un change de wiring de producto, no de la mecánica de FFmpeg que
-pide este change— así que ``cli.py``/``kota.api`` todavía llaman a
-``renderizar()`` sin pasar ``ajustes_de_movimiento`` (siguen con "zoom
-suave", sin cambios de comportamiento para ellos).
+Alcance de **este** change (``doodle-movimiento``): solo el puente
+``Preset -> AjustesDeMovimiento``. Elegir qué preset usa cada proyecto seguía
+sin existir —eso quedó para ``conectar-presets``, que agregó
+``Proyecto.preset_id`` (con migración) y lo conectó en
+:mod:`kota.api.trabajos`: si ``preset_id`` está seteado, carga el preset del
+catálogo y le pasa ``aplicar_preset_a_ajustes_de_render(preset).movimiento``
+a ``renderizar()`` como ``ajustes_de_movimiento``; si es ``None`` (el
+default), sigue llamando a ``renderizar()`` sin ese parámetro — "zoom suave",
+el comportamiento de siempre. ``kota.cli`` (modo carpeta local) todavía no lo
+tiene: ver la nota de alcance en ``kota.cli.renderizar_carpeta``.
 
 ``AjustesDeRender`` es un ``dataclass`` y no un ``dict`` (mismo criterio que
 :mod:`kota.core.plan_de_render`, ver su docstring "Por qué ``dataclass`` y no

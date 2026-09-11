@@ -49,12 +49,14 @@ el usuario, :func:`listar_presets`/:func:`obtener_preset` ya son la interfaz
 estable detrás de la que se puede cambiar el almacenamiento sin tocar a
 quien los llama.
 
-Qué **no** hace este módulo: no persiste "qué preset eligió cada proyecto".
-:class:`~kota.core.esquema.Proyecto` no gana un campo nuevo en este change
-—agregar ``preset_id`` a un modelo versionado es una decisión de esquema con
-su propia migración, y ese wiring (elegir preset en la UI, guardarlo, usarlo
-al pedir prompts y al render) es del alcance de ``doodle-movimiento``, que sí
-necesita que el proyecto recuerde el preset entre pasos del asistente.
+Qué **no** hacía este módulo hasta ``conectar-presets``: no persistía "qué
+preset eligió cada proyecto" — :class:`~kota.core.esquema.Proyecto` no tenía
+``preset_id``. Ese wiring (``preset_id`` en el esquema con su migración,
+``POST /api/proyectos/<id>/preset``/``GET /api/estilos`` en
+:mod:`kota.api.app`, y :mod:`kota.api.trabajos` aplicando
+:func:`~kota.estilos.interprete.aplicar_preset_a_ajustes_de_render` antes de
+llamar a :func:`kota.core.render.renderizar`) ya existe: ver el docstring de
+:attr:`kota.core.esquema.Proyecto.preset_id`.
 """
 
 from __future__ import annotations

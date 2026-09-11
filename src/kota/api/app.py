@@ -64,7 +64,12 @@ from pydantic import BaseModel, ValidationError
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.utils import secure_filename
 
-from kota.api.esquemas_http import CrearProyectoRequest, CrearRenderRequest, GuardarGuionRequest
+from kota.api.esquemas_http import (
+    CrearProyectoRequest,
+    CrearRenderRequest,
+    EstablecerPresetRequest,
+    GuardarGuionRequest,
+)
 from kota.api.trabajos import (
     LIMITE_DE_TRABAJOS_CONCURRENTES_POR_DEFECTO,
     RegistroDeTrabajos,
@@ -81,6 +86,7 @@ from kota.core.plan_de_render import FPS_POR_DEFECTO
 from kota.core.proyecto import cargar, carpeta_de_proyecto, crear, guardar, listar
 from kota.core.registro import obtener_logger
 from kota.core.subtitulos_ass import ALTO_16_9, ANCHO_16_9
+from kota.estilos.catalogo import listar_presets, obtener_preset
 
 logger = obtener_logger(__name__)
 
@@ -112,6 +118,7 @@ _HOSTS_LOCALES = frozenset({"127.0.0.1", "localhost"})
 _CODIGOS_A_STATUS: dict[str, int] = {
     "proyecto_inexistente": 404,
     "trabajo_inexistente": 404,
+    "preset_no_encontrado": 404,
 }
 """Códigos de :class:`ErrorDeUsuario` que no son un 400 genérico. Todo lo que
 no está acá cae en 400: es el status correcto para casi todo error de
@@ -277,6 +284,12 @@ def _registrar_rutas(app: Flask, registro_de_trabajos: RegistroDeTrabajos) -> No
             }
         )
 
+    @app.get("/api/estilos")
+    def listar_estilos() -> Response:
+        """Presets del catálogo (change ``conectar-presets``), para que el
+        frontend pueda mostrarlos como opciones."""
+        return jsonify([preset.model_dump(mode="json") for preset in listar_presets()])
+
     @app.get("/api/proyectos")
     def listar_proyectos() -> Response:
         return jsonify([proyecto.model_dump(mode="json") for proyecto in listar()])
@@ -301,6 +314,23 @@ def _registrar_rutas(app: Flask, registro_de_trabajos: RegistroDeTrabajos) -> No
         actualizado = aplicar_division(
             proyecto, datos.texto, segundos_por_imagen=datos.segundos_por_imagen
         )
+        guardar(actualizado)
+        return jsonify(actualizado.model_dump(mode="json"))
+
+    @app.post("/api/proyectos/<id_proyecto>/preset")
+    def establecer_preset(id_proyecto: str) -> Response:
+        """Elige el preset de estilo del proyecto (change ``conectar-presets``).
+
+        Valida que ``preset_id`` exista en el catálogo ANTES de tocar el
+        proyecto (mismo criterio que ``voz`` en ``POST /crear``):
+        :func:`obtener_preset` levanta ``ErrorDeUsuario`` con
+        ``codigo="preset_no_encontrado"`` (404, ver ``_CODIGOS_A_STATUS``) si
+        no existe, así que un preset inválido nunca llega a guardarse.
+        """
+        datos = _cuerpo_json(EstablecerPresetRequest)
+        obtener_preset(datos.preset_id)
+        proyecto = cargar(id_proyecto)
+        actualizado = proyecto.model_copy(update={"preset_id": datos.preset_id})
         guardar(actualizado)
         return jsonify(actualizado.model_dump(mode="json"))
 

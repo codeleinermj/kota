@@ -3,9 +3,11 @@
  * pasos (guion, imágenes, crear). Módulo ES nativo, sin build ni framework
  * (decisión ya tomada en `PLAN.md`).
  *
- * No hay paso de "voz y estilo" todavía: el render usa la voz por defecto
- * del backend y el estilo genérico (sin presets doodle — eso es la Fase 3).
- * Ver el docstring de `change ui-asistente`.
+ * No hay paso de "voz" todavía: el render usa la voz por defecto del
+ * backend. El paso 3 sí deja elegir un preset de estilo (`<select>` de
+ * `GET /api/estilos`, guardado con `POST /preset` — change
+ * `conectar-presets`); "Sin preset" es el comportamiento de siempre (zoom
+ * suave). Ver el docstring de `change ui-asistente`.
  */
 
 import { api, ApiError } from "./api.js";
@@ -21,6 +23,7 @@ const estado = {
   pasoActual: 1,
   imagenesGuardadas: [],
   escenasSinImagen: [],
+  presets: [],
 };
 
 let fuenteDeProgreso = null;
@@ -131,6 +134,7 @@ function entrarAlAsistente(proyecto) {
 
   el("campo-guion").value = proyecto.guion ?? "";
   el("campo-segundos-por-imagen").value = proyecto.segundos_por_imagen ?? 3;
+  el("campo-preset").value = proyecto.preset_id ?? "";
   actualizarResumenEscenas();
   actualizarBloquePedido();
   el("miniaturas").innerHTML = "";
@@ -303,6 +307,35 @@ function actualizarAvisoDeFaltantes() {
 
 // --- Paso 3: Crear -----------------------------------------------------------
 
+/** Trae los presets del catálogo (`GET /api/estilos`) y llena el `<select>`.
+ * Se llama una sola vez al arrancar (los presets son fijos, definidos por
+ * Kota — ver `kota.estilos.catalogo` — no cambian durante la sesión). */
+async function cargarPresets() {
+  const presets = await conAviso(() => api.listarEstilos());
+  if (presets === undefined) return;
+
+  estado.presets = presets;
+  const selectEl = el("campo-preset");
+  for (const preset of presets) {
+    const opcion = document.createElement("option");
+    opcion.value = preset.id;
+    opcion.textContent = preset.nombre;
+    selectEl.appendChild(opcion);
+  }
+}
+
+el("campo-preset").addEventListener("change", async (evento) => {
+  const presetId = evento.target.value;
+  // El "" de "Sin preset" no tiene ruta para "deselegir": este change no
+  // agrega un endpoint para volver a `preset_id=null` (decisión mínima,
+  // ver `apply-progress`). Elegir un preset real sí se guarda al toque.
+  if (!presetId) return;
+
+  const proyecto = await conAviso(() => api.establecerPreset(estado.proyecto.id, presetId));
+  if (proyecto === undefined) return;
+  estado.proyecto = proyecto;
+});
+
 function actualizarResumenFinal() {
   const cantidad = estado.proyecto.escenas.length;
   const partes = [`<p>${cantidad} escena(s) para renderizar.</p>`];
@@ -379,6 +412,7 @@ function mostrarResultado() {
 async function iniciar() {
   await conAviso(() => api.estado());
   cargarListaProyectos();
+  cargarPresets();
 }
 
 document.addEventListener("DOMContentLoaded", () => {

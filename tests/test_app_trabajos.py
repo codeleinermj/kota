@@ -18,6 +18,8 @@ from flask.testing import FlaskClient
 from PIL import Image
 
 from kota.api.app import crear_app
+from kota.core.render import MODO_POP_Y_ZOOM
+from kota.estilos.catalogo import ID_STICKMAN_DOODLE
 
 GUION_DOS_ESCENAS = (
     "# Uno\nLa primera escena de esta prueba.\n\n# Dos\nLa segunda escena de esta prueba."
@@ -128,6 +130,73 @@ def test_cancelar_sin_trabajo_devuelve_error_de_usuario(app: Flask) -> None:
 
     assert respuesta.status_code == 404
     assert respuesta.get_json()["codigo"] == "trabajo_inexistente"
+
+
+# --- Preset -> `ajustes_de_movimiento` (change `conectar-presets`) -----------
+
+
+def test_crear_con_preset_pasa_ajustes_de_movimiento_al_render(
+    app: Flask, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Con `preset_id` seteado, `renderizar()` recibe un `ajustes_de_movimiento`
+    no-`None` derivado del preset (interceptando la llamada real, sin
+    necesidad de inspeccionar el MP4 resultante)."""
+    client = app.test_client()
+    id_proyecto = _crear_proyecto_listo_para_renderizar(client)
+    client.post(f"/api/proyectos/{id_proyecto}/preset", json={"preset_id": ID_STICKMAN_DOODLE})
+
+    llamadas: list[dict[str, object]] = []
+
+    def _renderizar_falso(plan, carpeta_de_trabajo, destino, **kwargs):
+        del plan, carpeta_de_trabajo
+        llamadas.append(kwargs)
+        return destino
+
+    monkeypatch.setattr("kota.api.trabajos.renderizar", _renderizar_falso)
+
+    client.post(
+        f"/api/proyectos/{id_proyecto}/crear",
+        json={"voz": "falso", "fps": 10, "ancho": 64, "alto": 64},
+    )
+    stream = client.get(f"/api/proyectos/{id_proyecto}/progreso")
+    eventos = _eventos_del_stream(stream.get_data(as_text=True))
+
+    assert eventos[-1]["fase"] == "completado"
+    assert len(llamadas) == 1
+    ajustes = llamadas[0]["ajustes_de_movimiento"]
+    assert ajustes is not None
+    assert ajustes.modo == MODO_POP_Y_ZOOM
+    assert ajustes.pop_activado is True
+
+
+def test_crear_sin_preset_pasa_ajustes_de_movimiento_none(
+    app: Flask, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regresión: sin `preset_id` (el default), el render sigue llamando a
+    `renderizar()` con `ajustes_de_movimiento=None` — el comportamiento de
+    siempre ("zoom suave"), sin cambios para quien no elige preset."""
+    client = app.test_client()
+    id_proyecto = _crear_proyecto_listo_para_renderizar(client)
+
+    llamadas: list[dict[str, object]] = []
+
+    def _renderizar_falso(plan, carpeta_de_trabajo, destino, **kwargs):
+        del plan, carpeta_de_trabajo
+        llamadas.append(kwargs)
+        return destino
+
+    monkeypatch.setattr("kota.api.trabajos.renderizar", _renderizar_falso)
+
+    client.post(
+        f"/api/proyectos/{id_proyecto}/crear",
+        json={"voz": "falso", "fps": 10, "ancho": 64, "alto": 64},
+    )
+    stream = client.get(f"/api/proyectos/{id_proyecto}/progreso")
+    eventos = _eventos_del_stream(stream.get_data(as_text=True))
+
+    assert eventos[-1]["fase"] == "completado"
+    assert len(llamadas) == 1
+    assert llamadas[0]["ajustes_de_movimiento"] is None
 
 
 def test_cada_app_tiene_su_propio_registro_de_trabajos(kota_datos_tmp: Path) -> None:

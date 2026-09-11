@@ -63,3 +63,17 @@ class CrearRenderRequest(BaseModel):
     fps: int | None = None
     ancho: int | None = None
     alto: int | None = None
+
+
+class EstablecerPresetRequest(BaseModel):
+    """Cuerpo de ``POST /api/proyectos/<id>/preset`` (change ``conectar-presets``).
+
+    Valida solo forma (que venga un ``preset_id`` de tipo texto): que ese id
+    exista de verdad en el catálogo es una regla de negocio, no de forma, así
+    que se valida en la ruta con :func:`kota.estilos.catalogo.obtener_preset`
+    — mismo criterio que ``voz`` en :class:`CrearRenderRequest`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    preset_id: str

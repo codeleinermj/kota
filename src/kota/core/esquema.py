@@ -72,7 +72,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SEGUNDOS_POR_IMAGEN_POR_DEFECTO = 3.0
 """Segundos de narración que cubre cada imagen (y por lo tanto cada escena).
@@ -224,6 +224,16 @@ class Proyecto(BaseModel):
     segundos_por_imagen: float = SEGUNDOS_POR_IMAGEN_POR_DEFECTO
     escenas: list[Escena] = Field(default_factory=list)
     pedido_generado_en: datetime | None = None
+    preset_id: str | None = None
+    """Id del preset elegido (change ``conectar-presets``), o ``None`` (sin
+    preset: el render usa "zoom suave" sin ajustes, el comportamiento de
+    siempre). No se valida acá que ``preset_id`` exista en
+    :mod:`kota.estilos.catalogo`: ``esquema`` no puede importar ``estilos``
+    sin invertir la dirección de dependencia que ``core`` respeta (ver
+    ``tests/test_import_smoke.py::DEPENDENCIAS_PERMITIDAS``), así que esa
+    validación vive en la capa que sí conoce ambos —
+    ``POST /api/proyectos/<id>/preset`` en :mod:`kota.api.app`— justo antes
+    de llamar a :func:`kota.core.proyecto.guardar`."""
 
     @field_validator("id", mode="before")
     @classmethod
@@ -333,4 +343,19 @@ def _migrar_v1_a_v2(datos: dict) -> dict:
     migrado["segundos_por_imagen"] = SEGUNDOS_POR_IMAGEN_POR_DEFECTO
     migrado["escenas"] = []
     migrado["pedido_generado_en"] = None
+    return migrado
+
+
+@registrar_migracion(desde=2)
+def _migrar_v2_a_v3(datos: dict) -> dict:
+    """Migra un proyecto v2 a v3: agrega ``preset_id=None`` (change ``conectar-presets``).
+
+    ``None`` es "sin preset elegido": el mismo comportamiento de render que
+    tenía cualquier proyecto v2 (zoom suave, sin ``ajustes_de_movimiento``),
+    así que migrar no cambia nada observable hasta que alguien elija un
+    preset explícitamente por la API.
+    """
+    migrado = dict(datos)
+    migrado["schema_version"] = 3
+    migrado["preset_id"] = None
     return migrado
