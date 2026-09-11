@@ -179,10 +179,11 @@ Se construye **con la interfaz ya puesta**: cada efecto que se suma se prueba de
 
 | change | objetivo | esf. |
 |---|---|---|
-| `estilos-como-presets` | Formato del preset (estilo de imagen + estilo de edición + ritmo) + intérprete + los dos presets doodle: `stickman-doodle` y `doodle-amarillo` (#1). | 3 |
-| `doodle-movimiento` | Pop con rebote, cadencia a dos, sacudida en énfasis, variación con semilla. | 2 |
-| `doodle-textura-y-subtitulos` | Papel, viñeta, fuente manuscrita OFL, palabra clave en rojo. | 2 |
-| `doodle-sonidos` | Biblioteca CC0 de pop/whoosh/lápiz, sincronizada con los eventos del plan. | 2 |
+| `estilos-como-presets` | ✅ Hecho. Formato del preset (Pydantic en código, no YAML) + intérprete + los dos presets doodle: `stickman-doodle` y `doodle-amarillo` (#1). | 3 |
+| `conectar-presets` *(no estaba en el plan original, agregado en la sesión)* | ✅ Hecho. `Proyecto.preset_id` (esquema v3) + rutas para elegir preset + selector en el asistente web — sin esto, los efectos de abajo quedaban invisibles para cualquiera que no fuera un test. | 2 |
+| `doodle-movimiento` | ✅ Hecho. Pop con rebote, cadencia a dos (`floor(on/2)`), sacudida en énfasis (`!`/cifras), determinística por semilla. Verificado mirando frames reales extraídos del render. | 2 |
+| `doodle-textura-y-subtitulos` | ✅ Hecho. Fuente manuscrita real vendorizada (Patrick Hand, OFL 1.1, `assets/fuentes/`), palabra clave en rojo, textura de papel (`noise`+`vignette`). Encontró un bug real solo visible al mirar el resultado: sin `fontsdir=` en el filtro `ass=`, libass caía en silencio a Arial. | 2 |
+| `doodle-sonidos` | ✅ Hecho, con una decisión propia: **sonidos sintetizados con FFmpeg, no una biblioteca CC0 descargada** (URLs frágiles de verificar sin curar a mano; "qué sonido se siente bien" es gusto que el usuario debería aprobar, no algo para elegir a ciegas). Solo "pop" tiene disparador real hoy. Encontró y arregló **dos bugs reales de audio** verificando con RMS real: el `amix` final no tenía `normalize=0` (atenuaba la voz ~6dB con cualquier pista extra — afectaba también a la música, preexistente desde `core-ejecutor-ffmpeg`), y el envolvente del pop original era tan diluido que el efecto era indistinguible del ruido de medición. | 2 |
 | `doodle-transiciones` | Barrido de garabato, flash y papel, horneados en la toma entrante. | 3 |
 | `spike-escenas-progresivas` | Detectar imágenes que comparten base y revelar solo lo nuevo. **El efecto más doodle; spike prioritario.** | 2 |
 | `spike-boil-de-linea` | `displace` + ruido; salida: se ve a mano o se descarta. | 1 |
