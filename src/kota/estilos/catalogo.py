@@ -13,6 +13,15 @@ presets concretos que incluye son los dos marcados "Alta prioridad" en
   conviene más cerca de un extremo, y 4 no favorece ninguno de los dos sin
   motivo.
 
+Sonidos: los dos presets activan el SFX de "pop" (change ``doodle-sonidos``)
+--------------------------------------------------------------------------------
+Mismo criterio que ``movimiento``/``textura`` abajo: ninguna evidencia de que
+los dos presets doodle necesiten sonidos distintos entre sí, así que
+comparten ``_SONIDOS_DOODLE`` (``pop_activado=True``, coherente con que el
+pop visual ya está activado en ``_MOVIMIENTO_DOODLE``). Es SFX **sintético**
+—no una grabación—, ver el docstring de :mod:`kota.core.sonidos` para la
+decisión completa.
+
 Movimiento: los dos presets usan ``pop_y_zoom`` con todo activado (change
 ``doodle-movimiento``)
 --------------------------------------------------------------------------------
@@ -65,6 +74,7 @@ from kota.core.errores import ErrorDeUsuario
 from kota.core.render import MODO_POP_Y_ZOOM
 from kota.estilos.preset import (
     ConfiguracionDeMovimiento,
+    ConfiguracionDeSonido,
     ConfiguracionDeSubtitulos,
     ConfiguracionDeTextura,
     Preset,
@@ -99,6 +109,15 @@ legible" — ver su docstring). Ninguno de los dos presets pide un valor
 distinto: no hay todavía evidencia de que necesiten intensidades diferentes
 entre sí."""
 
+_SONIDOS_DOODLE = ConfiguracionDeSonido(pop_activado=True)
+"""Sonidos de los dos presets doodle (change ``doodle-sonidos``): el SFX de
+"pop" activado, coherente con que los dos ya tienen
+:attr:`~kota.estilos.preset.ConfiguracionDeMovimiento.pop_activado` en
+``True`` en ``_MOVIMIENTO_DOODLE`` — el pop se ve *y* se escucha. Es el único
+evento de sonido que se activa: ``whoosh``/``lápiz`` no tienen todavía un
+campo en :class:`~kota.estilos.preset.ConfiguracionDeSonido` porque no
+tienen un disparador real (ver :mod:`kota.core.sonidos`)."""
+
 _PRESETS: dict[str, Preset] = {
     ID_STICKMAN_DOODLE: Preset(
         id=ID_STICKMAN_DOODLE,
@@ -112,6 +131,7 @@ _PRESETS: dict[str, Preset] = {
         movimiento=_MOVIMIENTO_DOODLE,
         subtitulos=_SUBTITULOS_DOODLE,
         textura=_TEXTURA_DOODLE,
+        sonidos=_SONIDOS_DOODLE,
     ),
     ID_DOODLE_AMARILLO: Preset(
         id=ID_DOODLE_AMARILLO,
@@ -126,6 +146,7 @@ _PRESETS: dict[str, Preset] = {
         movimiento=_MOVIMIENTO_DOODLE,
         subtitulos=_SUBTITULOS_DOODLE,
         textura=_TEXTURA_DOODLE,
+        sonidos=_SONIDOS_DOODLE,
     ),
 }
 

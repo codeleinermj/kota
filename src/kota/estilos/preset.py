@@ -22,10 +22,10 @@ un preset sin tocar Python, ``Preset`` ya es un ``BaseModel`` y
 cambiar el formato interno. Se difiere a propósito (Fase 4 de ``PLAN.md``
 apunta a "un preset nuevo creado sin tocar código Python").
 
-Campos "placeholder" (``sonidos``, ``transiciones``, ``boil``)
+Campos "placeholder" (``transiciones``, ``boil``)
 --------------------------------------------------------------------------------
 Este change define la **forma** del preset, no todos sus efectos: los changes
-siguientes (sonidos, transiciones) todavía no existen. Para que agregar cada
+siguientes (transiciones, "boil") todavía no existen. Para que agregar cada
 uno sea barato — y para no inventar hoy un esquema que va a cambiar en cada
 uno de esos changes — estos campos son ``dict | None`` sin validar su forma
 interna acá: quien conoce (y valida) las claves de cada uno es
@@ -33,6 +33,19 @@ interna acá: quien conoce (y valida) las claves de cada uno es
 efecto se implementa. ``None`` (el default de todos) es el "no-op" que hace
 que un preset sin ninguno de estos campos produzca exactamente el
 comportamiento actual del motor.
+
+``sonidos`` ya no es un placeholder (change ``doodle-sonidos``)
+--------------------------------------------------------------------------------
+Mismo criterio que ``movimiento``/``subtitulos``/``textura`` abajo: ya se
+sabe la forma que necesita hoy (por ahora, un único flag —``pop_activado``—
+porque es el único de los tres eventos de sonido con un disparador real, ver
+:mod:`kota.core.sonidos`), así que pasa a ser
+:class:`ConfiguracionDeSonido | None` con validación real acá. ``whoosh`` y
+``lápiz`` no tienen todavía un campo propio: no hay un evento real que
+disparen (ver el docstring de :mod:`kota.core.sonidos`), así que agregarles
+un flag acá sería el mismo error que agregar un evento falso solo para
+"usar" el sonido — se agrega cuando ``doodle-transiciones``/
+``spike-escenas-progresivas`` exista.
 
 ``subtitulos`` y ``textura`` ya no son placeholders (change ``doodle-textura-y-subtitulos``)
 --------------------------------------------------------------------------------
@@ -212,6 +225,30 @@ class ConfiguracionDeTextura(BaseModel):
         return valor
 
 
+class ConfiguracionDeSonido(BaseModel):
+    """Sonidos sintetizados de un preset (change ``doodle-sonidos``).
+
+    Un único flag por ahora —a diferencia de
+    :class:`ConfiguracionDeMovimiento`, que ya tiene tres efectos—: de los
+    tres eventos de sonido que describe ``PLAN.md`` (pop, whoosh, lápiz),
+    solo el pop tiene hoy un disparador real (ver el docstring de
+    :mod:`kota.core.sonidos`). Agregar ``whoosh_activado``/``lapiz_activado``
+    es una línea más acá el día que ``doodle-transiciones``/
+    ``spike-escenas-progresivas`` existan.
+
+    Atributos:
+        pop_activado: Si es ``True``, :mod:`kota.estilos.interprete` traduce
+            esto a :attr:`~kota.core.render.AjustesDeSonido.pop_activado` —
+            mezcla el SFX de "pop" sintetizado al inicio de cada toma con
+            imagen (ver :mod:`kota.core.sonidos` para por qué es síntesis y
+            no una grabación).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    pop_activado: bool = False
+
+
 class Preset(BaseModel):
     """Un estilo de edición declarativo: qué pedir y a qué ritmo, con
     placeholders para los efectos que todavía no existen (ver el docstring
@@ -245,8 +282,10 @@ class Preset(BaseModel):
             placeholder — ``None`` sigue siendo el "no-op" (subtítulos con
             la fuente del sistema, sin resaltar nada), igual que
             ``ConfiguracionDeSubtitulos()`` sin argumentos.
-        sonidos: Placeholder de un change futuro de sonidos. Sin efecto
-            todavía.
+        sonidos: :class:`ConfiguracionDeSonido` (change ``doodle-sonidos``) o
+            ``None``. Ya no es un placeholder — ``None`` (el default) sigue
+            siendo el "no-op" (sin SFX), igual que ``ConfiguracionDeSonido()``
+            sin argumentos.
         transiciones: Placeholder de ``doodle-transiciones``. Sin efecto
             todavía.
         boil: Placeholder del efecto "boil" (temblor de trazo). Sin efecto
@@ -273,7 +312,7 @@ class Preset(BaseModel):
     segundos_por_imagen: float
     movimiento: ConfiguracionDeMovimiento | None = None
     subtitulos: ConfiguracionDeSubtitulos | None = None
-    sonidos: dict | None = None
+    sonidos: ConfiguracionDeSonido | None = None
     transiciones: dict | None = None
     boil: dict | None = None
     textura: ConfiguracionDeTextura | None = None

@@ -130,6 +130,7 @@ from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 from kota.core.ffmpeg import ejecutar_ffmpeg
 from kota.core.plan_de_render import PlanDeRender, PlanDeSubtitulo, PlanDeToma
 from kota.core.registro import obtener_logger
+from kota.core.sonidos import obtener_pop_cacheado
 from kota.core.subtitulos_ass import (
     ALTO_16_9,
     ANCHO_16_9,
@@ -297,6 +298,59 @@ def _filtro_textura(ajustes: AjustesDeTextura) -> str | None:
     if not ajustes.activada:
         return None
     return _FILTRO_TEXTURA.format(intensidad=ajustes.intensidad_de_ruido)
+
+
+VOLUMEN_SFX_POP_POR_DEFECTO = 0.6
+"""Ganancia lineal del SFX de "pop" (change ``doodle-sonidos``) al mezclarse
+sobre la narración/música. Sutil a propósito —pedido explícito del change:
+"no debe tapar la narración"—, del mismo orden que
+:data:`VOLUMEN_MUSICA_POR_DEFECTO` (0.25) pero un poco más alto porque el pop
+sí compite directamente en el tiempo con la voz (arranca junto con el
+cuadro 0 de la toma, que es también donde suele empezar la frase) y encima
+es un evento cortísimo (~180ms), mientras que la música ya cede con
+``sidechaincompress`` y suena todo el video.
+
+Subido de 0.18 a 0.6 (bug real, no solo ajuste de gusto): con 0.18 y el
+envolvente original de :func:`~kota.core.sonidos.generar_pop` (ver su
+docstring), el pop no tenía efecto medible — el RMS combinado era
+indistinguible del de la narración sola (~0.07% de diferencia, ruido de
+medición). Con el envolvente corregido, 0.18 seguía dando solo ~1% —
+audible en los hechos pero un margen de test demasiado ajustado para ser
+confiable. 0.6 da una diferencia de ~3-5% de RMS en la ventana del pop
+contra una narración *ya sonando fuerte* en esa misma ventana (el caso más
+desfavorable: en la práctica el pop rara vez coincide con el pico exacto de
+la voz), sin clipear (pico verificado bien por debajo de la escala completa,
+ver el docstring de :func:`~kota.core.sonidos.generar_pop`). Sigue siendo
+"sutil" en el sentido de no tapar la narración — el objetivo nunca fue que
+domine, solo que sea real."""
+
+
+@dataclass(frozen=True)
+class AjustesDeSonido:
+    """SFX sintetizados mezclados en el render (change ``doodle-sonidos``).
+
+    Placeholder honesto (ver :mod:`kota.core.sonidos`): el WAV que se mezcla
+    no es una grabación, es síntesis de FFmpeg puro. Cambiar eso más adelante
+    no toca esta clase ni a :func:`renderizar`/:func:`mezclar_audio` — solo
+    lo que hay detrás de :func:`~kota.core.sonidos.obtener_pop_cacheado`.
+
+    Atributos:
+        pop_activado: Si es ``True``, :func:`renderizar` mezcla el SFX de
+            "pop" (:func:`~kota.core.sonidos.generar_pop`) al inicio de cada
+            :class:`~kota.core.plan_de_render.PlanDeToma` que tiene imagen
+            (``imagen is not None``) — el mismo criterio con el que
+            :func:`renderizar_toma` decide si aplica el efecto visual "pop y
+            zoom" (:data:`MODO_POP_Y_ZOOM`). Deliberadamente **no** depende
+            de si ``ajustes_de_movimiento.pop_activado`` también está en
+            ``True``: son dos preguntas distintas (¿se ve el pop? ¿se
+            escucha el pop?) que un preset puede querer separar, aunque los
+            dos presets del catálogo de hoy activan ambos juntos.
+        volumen_pop: Ganancia lineal del SFX (ver
+            :data:`VOLUMEN_SFX_POP_POR_DEFECTO`).
+    """
+
+    pop_activado: bool = False
+    volumen_pop: float = VOLUMEN_SFX_POP_POR_DEFECTO
 
 
 COLOR_DE_RELLENO = "black"
@@ -663,14 +717,59 @@ def unir_tomas(rutas_de_tomas: list[Path], destino: Path) -> None:
         lista.unlink(missing_ok=True)
 
 
+def _filtro_sfx(indice_entrada: int, tiempos: Sequence[float], volumen: float) -> str:
+    """Filtro que coloca una copia de un SFX corto en cada instante de ``tiempos`` y las suma.
+
+    ``asplit`` separa la entrada del SFX (un WAV cortito, la misma pista para
+    todos los eventos) en tantas copias como eventos hay; cada copia se
+    retrasa con ``adelay=<ms>:all=1`` (``all=1`` aplica el delay a todos los
+    canales sin la sintaxis ``ms|ms|...`` por canal, que dependería de cuántos
+    canales tenga el WAV —acá siempre 1, pero no hace falta apostar a eso) al
+    tiempo exacto donde arranca esa toma; ``amix`` las suma todas en una sola
+    pista y ``volume=`` aplica la ganancia final (sutil, ver
+    :data:`VOLUMEN_SFX_POP_POR_DEFECTO`). Sale etiquetado ``[sfx_mix]``, listo
+    para sumarse al ``amix`` final junto con ``[voz]``/``[musica_duck]``.
+
+    ``normalize=0`` en el ``amix``: gotcha real, encontrado con la
+    verificación por RMS de este change. Sin esto, ``amix`` (que por defecto
+    escala cada entrada por ``1/cantidad_de_entradas`` para evitar clipping
+    al *sumar* señales simultáneas) atenúa el pop en proporción a cuántos
+    eventos hay en todo el video, aunque ninguno se superponga con otro —acá
+    los pops nunca se solapan (una toma no puede empezar antes de que termine
+    la anterior), así que no hace falta esa protección, y perderla mantiene
+    el volumen de cada pop consistente sin importar cuántas tomas tenga el
+    video.
+
+    ``tiempos`` no puede ser vacío (:func:`mezclar_audio` no llama a esta
+    función si no hay eventos).
+    """
+    cantidad = len(tiempos)
+    ramas = [
+        f"[{indice_entrada}:a]asplit={cantidad}" + "".join(f"[sfx{i}]" for i in range(cantidad))
+    ]
+    for indice, tiempo in enumerate(tiempos):
+        milisegundos = max(0, round(tiempo * 1000))
+        ramas.append(f"[sfx{indice}]adelay={milisegundos}:all=1[sfxd{indice}]")
+    entradas_de_amix = "".join(f"[sfxd{i}]" for i in range(cantidad))
+    ramas.append(
+        f"{entradas_de_amix}amix=inputs={cantidad}:duration=longest:"
+        f"dropout_transition=0:normalize=0,volume={volumen}[sfx_mix]"
+    )
+    return ";".join(ramas)
+
+
 def mezclar_audio(
     video: Path,
     narracion: Path,
     musica: Path | None,
     volumen_musica: float,
     destino: Path,
+    *,
+    sfx: Path | None = None,
+    tiempos_de_sfx: Sequence[float] = (),
+    volumen_sfx: float = VOLUMEN_SFX_POP_POR_DEFECTO,
 ) -> None:
-    """Mezcla narración (+ música opcional, con ducking) sobre el video ya unido.
+    """Mezcla narración (+ música opcional con ducking, + SFX opcional) sobre el video ya unido.
 
     La narración siempre pasa por ``loudnorm`` (:data:`LUFS_OBJETIVO`), y antes
     se le mezcla un piso de ruido inaudible (:data:`RUIDO_DE_PISO_AMPLITUD`,
@@ -679,8 +778,33 @@ def mezclar_audio(
     ``volume`` (baja de base, :data:`VOLUMEN_MUSICA_POR_DEFECTO` por defecto)
     y ``sidechaincompress`` usando la voz como disparador: la música "cede"
     mientras hay narración (ducking) y vuelve a su nivel en los silencios. Sin
-    música, alcanza con normalizar la narración y copiarla como pista de
-    audio del video.
+    música ni SFX, alcanza con normalizar la narración y copiarla como pista
+    de audio del video —mismo filtergraph, byte a byte, que antes de que
+    existiera ``sfx`` (change ``doodle-sonidos``): con ``sfx=None`` (el
+    default) esta función es un no-op respecto de antes de ese change.
+
+    SFX (change ``doodle-sonidos``, placeholder sintético —ver
+    :mod:`kota.core.sonidos`): ``sfx`` es un WAV corto (hoy, siempre el mismo
+    "pop") que se suma una vez por cada instante de ``tiempos_de_sfx`` (ver
+    :func:`_filtro_sfx`), con ganancia ``volumen_sfx``. Es una pista más del
+    ``amix`` final junto con la voz (y la música, si hay): no reemplaza nada,
+    solo se suma.
+
+    Bug real preexistente, encontrado y arreglado al construir la
+    verificación por RMS de este change: el ``amix`` final (el que junta
+    ``[voz]`` con ``[musica_duck]``/``[sfx_mix]`` cuando hay alguno de los
+    dos) **no tenía** ``normalize=0``. El default de ``amix`` (``normalize=1``)
+    reescala las entradas para evitar clipping al sumarlas — en la práctica,
+    atenúa la voz ~6dB apenas se agrega una segunda pista, deshaciendo el
+    ``loudnorm`` a :data:`LUFS_OBJETIVO` que ya se le había aplicado. Esto
+    afectaba a **todo render con música** desde ``core-ejecutor-ffmpeg``
+    (antes de que existiera SFX), no solo a los que agregó este change; no se
+    había detectado porque no había ningún test que midiera el nivel de
+    salida, solo que el pipeline no rompiera. El mismo razonamiento que ya
+    tenía :func:`_filtro_sfx` (los pops no compiten por headroom entre sí)
+    aplica acá: la voz, la música ya duckeada y el SFX ya están cada uno a su
+    nivel final antes de este ``amix``; sumarlos no debería volver a
+    atenuarlos.
 
     Args:
         video: El MP4 ya unido (video sin audio, ver :func:`unir_tomas`).
@@ -692,6 +816,14 @@ def mezclar_audio(
         volumen_musica: Ganancia lineal de la música antes del ducking
             (ignorada si ``musica`` es ``None``).
         destino: Ruta del ``.mp4`` final.
+        sfx: WAV corto a mezclar en cada instante de ``tiempos_de_sfx``, o
+            ``None`` para no mezclar ningún SFX (el default).
+        tiempos_de_sfx: Instantes (segundos desde el inicio del video) donde
+            arranca una copia de ``sfx``. Ignorado si ``sfx`` es ``None``; si
+            ``sfx`` no es ``None`` pero esta secuencia está vacía, tampoco se
+            mezcla nada (no tiene sentido un ``amix`` de cero entradas).
+        volumen_sfx: Ganancia lineal del SFX (ver
+            :data:`VOLUMEN_SFX_POP_POR_DEFECTO`).
 
     Levanta:
         ErrorDeSistema: lo que levante :func:`~kota.core.ffmpeg.ejecutar_ffmpeg`.
@@ -709,62 +841,60 @@ def mezclar_audio(
             f"[pre_voz]loudnorm=I={LUFS_OBJETIVO}:TP=-1.5:LRA=11{etiqueta_salida}"
         )
 
-    if musica is not None:
-        filtro_audio = (
-            f"{_filtro_voz_normalizada('[voz]')};"
-            f"[3:a]volume={volumen_musica}[musica_baja];"
-            "[musica_baja][voz]sidechaincompress="
-            "threshold=0.05:ratio=8:attack=5:release=300[musica_duck];"
-            "[voz][musica_duck]amix=inputs=2:duration=first:dropout_transition=200[audio]"
-        )
-        argumentos = [
-            "-i",
-            str(video),
-            "-i",
-            str(narracion),
-            "-f",
-            "lavfi",
-            "-i",
-            ruido,
-            "-i",
-            str(musica),
-            "-filter_complex",
-            filtro_audio,
-            "-map",
-            "0:v",
-            "-map",
-            "[audio]",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-shortest",
-            str(destino),
-        ]
-    else:
+    hay_musica = musica is not None
+    hay_sfx = sfx is not None and len(tiempos_de_sfx) > 0
+
+    entradas = ["-i", str(video), "-i", str(narracion), "-f", "lavfi", "-i", ruido]
+    indice_siguiente = 3
+    indice_musica: int | None = None
+    if hay_musica:
+        entradas += ["-i", str(musica)]
+        indice_musica = indice_siguiente
+        indice_siguiente += 1
+    indice_sfx: int | None = None
+    if hay_sfx:
+        entradas += ["-i", str(sfx)]
+        indice_sfx = indice_siguiente
+        indice_siguiente += 1
+
+    if not hay_musica and not hay_sfx:
+        # Ni música ni SFX: exactamente el filtergraph de antes de `doodle-sonidos`.
         filtro_audio = _filtro_voz_normalizada("[audio]")
-        argumentos = [
-            "-i",
-            str(video),
-            "-i",
-            str(narracion),
-            "-f",
-            "lavfi",
-            "-i",
-            ruido,
-            "-filter_complex",
-            filtro_audio,
-            "-map",
-            "0:v",
-            "-map",
-            "[audio]",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-shortest",
-            str(destino),
-        ]
+    else:
+        partes = [_filtro_voz_normalizada("[voz]")]
+        etiquetas = ["[voz]"]
+        if hay_musica:
+            partes.append(f"[{indice_musica}:a]volume={volumen_musica}[musica_baja]")
+            partes.append(
+                "[musica_baja][voz]sidechaincompress="
+                "threshold=0.05:ratio=8:attack=5:release=300[musica_duck]"
+            )
+            etiquetas.append("[musica_duck]")
+        if hay_sfx and indice_sfx is not None:
+            partes.append(_filtro_sfx(indice_sfx, tiempos_de_sfx, volumen_sfx))
+            etiquetas.append("[sfx_mix]")
+        entradas_de_amix = "".join(etiquetas)
+        partes.append(
+            f"{entradas_de_amix}amix=inputs={len(etiquetas)}:"
+            "duration=first:dropout_transition=200:normalize=0[audio]"
+        )
+        filtro_audio = ";".join(partes)
+
+    argumentos = [
+        *entradas,
+        "-filter_complex",
+        filtro_audio,
+        "-map",
+        "0:v",
+        "-map",
+        "[audio]",
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-shortest",
+        str(destino),
+    ]
     ejecutar_ffmpeg(argumentos)
 
 
@@ -825,6 +955,8 @@ def renderizar(
     ajustes_de_movimiento: AjustesDeMovimiento | None = None,
     ajustes_de_subtitulos: AjustesDeSubtitulos | None = None,
     ajustes_de_textura: AjustesDeTextura | None = None,
+    ajustes_de_sonido: AjustesDeSonido | None = None,
+    carpeta_de_sonidos: Path | None = None,
 ) -> Path:
     """Orquesta el render completo: una toma por escena, unión y mezcla de audio.
 
@@ -895,6 +1027,19 @@ def renderizar(
         ajustes_de_textura: Se pasa tal cual a cada :func:`renderizar_toma`
             (change ``doodle-textura-y-subtitulos``). ``None`` (el default)
             no agrega textura.
+        ajustes_de_sonido: SFX sintetizados a mezclar (change
+            ``doodle-sonidos``, ver :class:`AjustesDeSonido`). ``None`` (el
+            default) no mezcla ningún SFX — igual que
+            ``AjustesDeSonido()`` sin argumentos (``pop_activado=False``).
+            Sin efecto si ``carpeta_de_sonidos`` es ``None``: hace falta
+            **dónde** cachear el WAV generado, y :func:`renderizar` (a
+            diferencia del resto de los ``ajustes_de_*``) no asume ninguna
+            carpeta por defecto — eso es una decisión de quien orquesta el
+            render (:mod:`kota.api.trabajos`), no de este módulo.
+        carpeta_de_sonidos: Carpeta donde cachear los SFX generados (ver
+            :func:`kota.core.sonidos.obtener_pop_cacheado`). Típicamente
+            :func:`kota.core.rutas.carpeta_de_sonidos_generados`. ``None``
+            (el default) es "sin SFX", aunque ``ajustes_de_sonido`` los pida.
 
     Returns:
         ``destino``.
@@ -976,9 +1121,38 @@ def renderizar(
         video_unido = carpeta_de_trabajo / "video_unido.mp4"
         unir_tomas(rutas_de_tomas, video_unido)
 
+        # SFX de pop (change `doodle-sonidos`): un evento por toma con imagen
+        # (mismo criterio que `renderizar_toma` para el efecto visual "pop y
+        # zoom" en MODO_POP_Y_ZOOM), en el `inicio` exacto de esa toma. Sin
+        # `ajustes_de_sonido.pop_activado` o sin `carpeta_de_sonidos`, no hay
+        # SFX que mezclar (ver el docstring de este parámetro más arriba).
+        sfx_pop: Path | None = None
+        tiempos_de_pop: list[float] = []
+        if (
+            ajustes_de_sonido is not None
+            and ajustes_de_sonido.pop_activado
+            and carpeta_de_sonidos is not None
+        ):
+            tiempos_de_pop = [toma.inicio for toma in plan.tomas if toma.imagen is not None]
+            if tiempos_de_pop:
+                sfx_pop = obtener_pop_cacheado(Path(carpeta_de_sonidos))
+
         destino = Path(destino)
         destino.parent.mkdir(parents=True, exist_ok=True)
-        mezclar_audio(video_unido, Path(narracion), musica, volumen_musica, destino)
+        mezclar_audio(
+            video_unido,
+            Path(narracion),
+            musica,
+            volumen_musica,
+            destino,
+            sfx=sfx_pop,
+            tiempos_de_sfx=tiempos_de_pop,
+            volumen_sfx=(
+                ajustes_de_sonido.volumen_pop
+                if ajustes_de_sonido is not None
+                else VOLUMEN_SFX_POP_POR_DEFECTO
+            ),
+        )
 
         logger.info("Render completo: %s.", destino)
         return destino

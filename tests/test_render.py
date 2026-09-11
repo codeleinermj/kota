@@ -9,7 +9,9 @@ recorte de subtítulos por toma, validaciones que no llegan a tocar FFmpeg).
 
 from __future__ import annotations
 
+import math
 import random
+import struct
 import subprocess
 import threading
 import wave
@@ -21,7 +23,7 @@ from PIL import Image
 from kota.core import render
 from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 from kota.core.esquema import Escena
-from kota.core.ffmpeg import encontrar_ffmpeg
+from kota.core.ffmpeg import ejecutar_ffmpeg, encontrar_ffmpeg
 from kota.core.plan_de_render import PlanDeSubtitulo, PlanDeToma, construir_plan_de_render
 from kota.providers.base import PalabraConTiempo
 
@@ -43,6 +45,68 @@ def _wav_de_silencio(ruta: Path, duracion: float, tasa: int = 8000) -> Path:
         archivo.setframerate(tasa)
         archivo.writeframes(b"\x00" * marcos * 2)
     return ruta
+
+
+def _wav_de_tono_bajo(ruta: Path, duracion: float, tasa: int = 8000) -> Path:
+    """WAV mono de 16 bits con un tono parejo y bajo (no silencio digital puro).
+
+    Solo para el test de RMS del SFX (ver `_rms_de_ventana`): `loudnorm`
+    trata "silencio total + piso de ruido inaudible" como una señal casi nula
+    y le aplica una ganancia enorme para llegar al LUFS objetivo (verificado:
+    ~3600/32767 de RMS de salida, nada inaudible), lo que ahoga cualquier
+    comparación de energía entre "con SFX" y "sin SFX" en una ventana chica.
+    Un tono real (aunque bajo) le da a `loudnorm` una señal con la que
+    normalizar de forma predecible, como sería con narración real de un
+    proveedor de voz (que nunca es silencio digital puro).
+    """
+    marcos = max(1, round(duracion * tasa))
+    amplitud = 3000  # bajo (~9% de escala completa), pero una señal real, no cero
+    muestras = bytearray()
+    for i in range(marcos):
+        valor = int(amplitud * math.sin(2 * math.pi * 220 * i / tasa))
+        muestras += valor.to_bytes(2, byteorder="little", signed=True)
+    with wave.open(str(ruta), "wb") as archivo:
+        archivo.setnchannels(1)
+        archivo.setsampwidth(2)
+        archivo.setframerate(tasa)
+        archivo.writeframes(bytes(muestras))
+    return ruta
+
+
+def _rms_de_ventana(ruta: Path, inicio: float, duracion: float, tmp_path: Path) -> float:
+    """RMS (energía) de una ventana de audio de `ruta` (video o WAV), extraída con FFmpeg.
+
+    Usado por la verificación real del SFX de pop (change `doodle-sonidos`):
+    no hay forma de "escuchar" en un test, así que se mide. Se extrae la
+    ventana a un WAV PCM 16 bits mono (`-acodec pcm_s16le`) y se calcula el
+    RMS a mano con `wave`/`struct` — sin `audioop` (removido en Python 3.13)
+    ni `numpy` (no es una dependencia de Kota).
+    """
+    ventana = tmp_path / "_ventana_rms.wav"
+    ejecutar_ffmpeg(
+        [
+            "-i",
+            str(ruta),
+            "-ss",
+            f"{inicio:.6f}",
+            "-t",
+            f"{duracion:.6f}",
+            "-vn",
+            "-acodec",
+            "pcm_s16le",
+            "-ar",
+            "44100",
+            "-ac",
+            "1",
+            str(ventana),
+        ]
+    )
+    with wave.open(str(ventana), "rb") as archivo:
+        datos = archivo.readframes(archivo.getnframes())
+    muestras = struct.unpack(f"<{len(datos) // 2}h", datos)
+    if not muestras:
+        return 0.0
+    return math.sqrt(sum(muestra * muestra for muestra in muestras) / len(muestras))
 
 
 def _duracion_de(ruta: Path) -> float:
@@ -584,3 +648,171 @@ def test_renderizar_con_modo_pop_y_zoom_produce_un_mp4_valido(tmp_path: Path) ->
     assert destino.stat().st_size > 0
     duracion_real = _duracion_de(destino)
     assert duracion_real == pytest.approx(plan.duracion_total, abs=0.2)
+
+
+# --- SFX de pop (change `doodle-sonidos`) --------------------------------------
+
+
+def test_filtro_sfx_arma_asplit_adelay_por_evento_y_los_suma_en_un_amix() -> None:
+    filtro = render._filtro_sfx(5, [0.0, 0.25, 1.0], 0.2)
+
+    assert filtro.startswith("[5:a]asplit=3[sfx0][sfx1][sfx2];")
+    assert "[sfx0]adelay=0:all=1[sfxd0]" in filtro
+    assert "[sfx1]adelay=250:all=1[sfxd1]" in filtro
+    assert "[sfx2]adelay=1000:all=1[sfxd2]" in filtro
+    assert filtro.endswith(
+        "[sfxd0][sfxd1][sfxd2]amix=inputs=3:duration=longest:"
+        "dropout_transition=0:normalize=0,volume=0.2[sfx_mix]"
+    )
+
+
+def test_mezclar_audio_sin_sfx_da_el_filtro_de_siempre(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Regresión: `sfx=None` (el default) no cambia el filtergraph de antes de este change."""
+    comandos: list[list[str]] = []
+
+    def _ejecutar_falso(argumentos: list[str], **_: object) -> subprocess.CompletedProcess:
+        comandos.append(argumentos)
+        return subprocess.CompletedProcess(argumentos, 0)
+
+    monkeypatch.setattr(render, "ejecutar_ffmpeg", _ejecutar_falso)
+
+    render.mezclar_audio(
+        tmp_path / "video.mp4",
+        tmp_path / "narracion.wav",
+        None,
+        0.25,
+        tmp_path / "final.mp4",
+    )
+
+    filtro = comandos[0][comandos[0].index("-filter_complex") + 1]
+    assert "adelay" not in filtro
+    assert "sfx" not in filtro
+    assert str(tmp_path / "video.mp4") in comandos[0]
+
+
+def test_mezclar_audio_con_sfx_agrega_asplit_adelay_y_lo_suma_al_amix_final(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    comandos: list[list[str]] = []
+
+    def _ejecutar_falso(argumentos: list[str], **_: object) -> subprocess.CompletedProcess:
+        comandos.append(argumentos)
+        return subprocess.CompletedProcess(argumentos, 0)
+
+    monkeypatch.setattr(render, "ejecutar_ffmpeg", _ejecutar_falso)
+
+    render.mezclar_audio(
+        tmp_path / "video.mp4",
+        tmp_path / "narracion.wav",
+        None,
+        0.25,
+        tmp_path / "final.mp4",
+        sfx=tmp_path / "pop.wav",
+        tiempos_de_sfx=[0.0, 1.2],
+        volumen_sfx=0.18,
+    )
+
+    assert str(tmp_path / "pop.wav") in comandos[0]
+    filtro = comandos[0][comandos[0].index("-filter_complex") + 1]
+    assert "asplit=2" in filtro
+    assert "adelay=0:all=1" in filtro
+    assert "adelay=1200:all=1" in filtro
+    assert "volume=0.18[sfx_mix]" in filtro
+    assert filtro.count("dropout_transition=200") == 1  # el amix final (voz + sfx_mix)
+
+
+def test_renderizar_sin_ajustes_de_sonido_no_mezcla_ningun_sfx(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Regresión: sin `ajustes_de_sonido`, `renderizar` llama a `mezclar_audio` con `sfx=None`."""
+    llamadas: list[dict[str, object]] = []
+    mezclar_audio_original = render.mezclar_audio
+
+    def _mezclar_audio_espia(*args: object, **kwargs: object) -> None:
+        llamadas.append(kwargs)
+        mezclar_audio_original(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(render, "mezclar_audio", _mezclar_audio_espia)
+
+    imagen = tmp_path / "001.png"
+    Image.new("RGB", (4, 4), (200, 30, 30)).save(imagen)
+    escenas = [Escena(numero=1, texto="Una escena.")]
+    plan = construir_plan_de_render(escenas, [0.4], [[]], imagenes={1: imagen}, fps=10)
+    narracion = _wav_de_silencio(tmp_path / "narracion.wav", plan.duracion_total)
+
+    render.renderizar(
+        plan, tmp_path / "trabajo", tmp_path / "final.mp4", narracion=narracion, ancho=64, alto=64
+    )
+
+    assert llamadas[0]["sfx"] is None
+    assert llamadas[0]["tiempos_de_sfx"] == []
+
+
+def test_renderizar_con_pop_activado_produce_mas_energia_en_la_ventana_del_pop(
+    tmp_path: Path,
+) -> None:
+    """Verificación real (no simulada): el WAV de pop sintético sí suma energía audible.
+
+    Renderiza el mismo plan dos veces (misma narración, mismas imágenes) —
+    una con `AjustesDeSonido(pop_activado=True)` y otra sin ningún ajuste de
+    sonido — y compara el RMS de la ventana `[0, POP_DURACION_SEGUNDOS]` de
+    cada MP4 final (ver `_rms_de_ventana`).
+
+    Usa `_wav_de_tono_bajo`, no `_wav_de_silencio`: se midió a mano que
+    `loudnorm` sobre silencio digital puro (más el piso de ruido "inaudible"
+    de `RUIDO_DE_PISO_AMPLITUD`) le aplica una ganancia enorme para llegar al
+    LUFS objetivo — el resultado ronda el 11% de la escala completa, nada
+    inaudible, y ahoga cualquier comparación de energía entre "con SFX" y
+    "sin SFX" en una ventana chica (las dos salen con RMS parecido, dominado
+    por el ruido amplificado). Con narración real de un proveedor de voz esto
+    no pasa (nunca es silencio puro); un tono bajo emula esa realidad sin
+    depender de FFmpeg/red para generarlo.
+    """
+    imagenes = {
+        1: _imagen_de_prueba(tmp_path / "001.png", (200, 30, 30)),
+        2: _imagen_de_prueba(tmp_path / "002.png", (30, 30, 200)),
+    }
+    escenas = [
+        Escena(numero=1, texto="Primera escena."),
+        Escena(numero=2, texto="Segunda escena."),
+    ]
+    duraciones = [0.8, 0.8]
+    fps = 10
+    plan = construir_plan_de_render(escenas, duraciones, [[], []], imagenes=imagenes, fps=fps)
+    narracion = _wav_de_tono_bajo(tmp_path / "narracion.wav", plan.duracion_total)
+
+    destino_con_pop = tmp_path / "con_pop.mp4"
+    render.renderizar(
+        plan,
+        tmp_path / "trabajo_con_pop",
+        destino_con_pop,
+        narracion=narracion,
+        ancho=64,
+        alto=64,
+        ajustes_de_sonido=render.AjustesDeSonido(pop_activado=True),
+        carpeta_de_sonidos=tmp_path / "sonidos_cache",
+    )
+
+    destino_sin_pop = tmp_path / "sin_pop.mp4"
+    render.renderizar(
+        plan,
+        tmp_path / "trabajo_sin_pop",
+        destino_sin_pop,
+        narracion=narracion,
+        ancho=64,
+        alto=64,
+    )
+
+    ventana_segundos = 0.18  # ~`sonidos.POP_DURACION_SEGUNDOS`, la ventana donde suena el pop
+    rms_con_pop = _rms_de_ventana(destino_con_pop, 0.0, ventana_segundos, tmp_path)
+    rms_sin_pop = _rms_de_ventana(destino_sin_pop, 0.0, ventana_segundos, tmp_path)
+
+    # Umbral realista, no "el doble": el pop es deliberadamente sutil (no debe
+    # tapar la narración, ver `VOLUMEN_SFX_POP_POR_DEFECTO`) y esta narración
+    # de prueba ya suena fuerte en toda la ventana (el caso más desfavorable
+    # para medir la diferencia). Medido a mano con el envolvente/volumen
+    # actuales: ~3.6% de diferencia, consistente entre corridas. 1.02 deja
+    # margen por debajo de eso sin exigir un pop que domine la mezcla.
+    assert rms_con_pop > rms_sin_pop * 1.02

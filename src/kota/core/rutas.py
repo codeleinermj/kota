@@ -44,6 +44,7 @@ _NOMBRE_ARCHIVO_SECRETOS = "secretos.json"
 _NOMBRE_CARPETA_PROYECTOS = "proyectos"
 _NOMBRE_CARPETA_AUDIO = "audio"
 _NOMBRE_CARPETA_CACHE_DE_VOZ = "voz"
+_NOMBRE_CARPETA_SONIDOS_GENERADOS = "sonidos_generados"
 
 
 def raiz_de_datos() -> Path:
@@ -106,6 +107,19 @@ def carpeta_de_cache_de_voz(carpeta_del_proyecto: Path) -> Path:
     subcarpeta acá y que ``proyecto.py`` los consuma.
     """
     return Path(carpeta_del_proyecto) / _NOMBRE_CARPETA_AUDIO / _NOMBRE_CARPETA_CACHE_DE_VOZ
+
+
+def carpeta_de_sonidos_generados() -> Path:
+    """Carpeta de caché de los SFX sintetizados por FFmpeg (change ``doodle-sonidos``).
+
+    A diferencia de :func:`carpeta_de_cache_de_voz` (por proyecto), esta
+    caché es **global** a la instalación: el WAV de "pop" sale siempre del
+    mismo comando de FFmpeg (ver :mod:`kota.core.sonidos`), sin variación por
+    proyecto, así que no hay motivo para generarlo una vez por proyecto.
+    Pura: compone el ``Path`` y no crea nada en disco (la crea quien escribe,
+    ver :func:`kota.core.sonidos._obtener_cacheado`).
+    """
+    return raiz_de_datos() / _NOMBRE_CARPETA_SONIDOS_GENERADOS
 
 
 def archivo_de_secretos() -> Path:

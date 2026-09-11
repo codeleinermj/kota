@@ -4,14 +4,25 @@ concretos que ya consumen :mod:`kota.core.render` y :mod:`kota.core.pedido`.
 Qué hace y qué no hace este módulo
 --------------------------------------------------------------------------------
 "El motor es un intérprete de presets" (``PLAN.md``, 2.A). Acá vive esa
-lectura: dado un :class:`Preset`, produce los valores concretos —hoy,
-solo los de movimiento (zoom/pop/cadencia/sacudida) y ritmo— sin que
-:mod:`kota.core.render` ni :mod:`kota.core.guion` tengan que saber qué es un
-preset. No interpreta ``subtitulos``, ``sonidos``, ``transiciones`` ni
-``boil`` todavía porque esos campos son placeholders sin efecto (ver el
-docstring de :mod:`kota.estilos.preset`): agregar su interpretación es una
-función más acá cuando el change correspondiente los implemente, no un
-rediseño de esta.
+lectura: dado un :class:`Preset`, produce los valores concretos —movimiento
+(zoom/pop/cadencia/sacudida), ritmo, subtítulos, textura y, desde
+``doodle-sonidos``, el SFX de pop— sin que :mod:`kota.core.render` ni
+:mod:`kota.core.guion` tengan que saber qué es un preset. No interpreta
+``transiciones`` ni ``boil`` todavía porque esos campos son placeholders sin
+efecto (ver el docstring de :mod:`kota.estilos.preset`): agregar su
+interpretación es una función más acá cuando el change correspondiente los
+implemente, no un rediseño de esta.
+
+Sonidos (change ``doodle-sonidos``)
+--------------------------------------------------------------------------------
+Mismo patrón que ``movimiento``/``subtitulos``/``textura``:
+:func:`aplicar_preset_a_ajustes_de_render` agrega ``sonido``
+(:class:`~kota.core.render.AjustesDeSonido`) a :class:`AjustesDeRender`,
+traduciendo :class:`~kota.estilos.preset.ConfiguracionDeSonido` 1:1
+(``pop_activado`` pasa directo; el WAV en sí y la carpeta donde cachearlo no
+son decisión del preset, ver :mod:`kota.core.sonidos` y el ``carpeta_de_sonidos``
+de :func:`kota.core.render.renderizar`). :mod:`kota.api.trabajos` conecta
+``sonido`` igual que ya conecta ``movimiento``/``subtitulos``/``textura``.
 
 ``render.py`` migrado (change ``doodle-movimiento``)
 --------------------------------------------------------------------------------
@@ -74,6 +85,7 @@ from kota.core.render import (
     ZOOM_INCREMENTO_POR_CUADRO,
     ZOOM_MAXIMO,
     AjustesDeMovimiento,
+    AjustesDeSonido,
     AjustesDeSubtitulos,
     AjustesDeTextura,
 )
@@ -83,7 +95,12 @@ from kota.core.subtitulos_ass import (
     FUENTE_MANUSCRITA,
     FUENTE_POR_DEFECTO,
 )
-from kota.estilos.preset import ConfiguracionDeSubtitulos, ConfiguracionDeTextura, Preset
+from kota.estilos.preset import (
+    ConfiguracionDeSonido,
+    ConfiguracionDeSubtitulos,
+    ConfiguracionDeTextura,
+    Preset,
+)
 
 
 @dataclass(frozen=True)
@@ -100,12 +117,15 @@ class AjustesDeRender:
             ``doodle-textura-y-subtitulos``).
         textura: Listo para pasarle como ``ajustes_de_textura`` (change
             ``doodle-textura-y-subtitulos``).
+        sonido: Listo para pasarle como ``ajustes_de_sonido`` (change
+            ``doodle-sonidos``).
     """
 
     segundos_por_imagen: float
     movimiento: AjustesDeMovimiento
     subtitulos: AjustesDeSubtitulos
     textura: AjustesDeTextura
+    sonido: AjustesDeSonido
 
 
 def aplicar_preset_a_ajustes_de_render(preset: Preset) -> AjustesDeRender:
@@ -150,6 +170,7 @@ def aplicar_preset_a_ajustes_de_render(preset: Preset) -> AjustesDeRender:
         movimiento=movimiento,
         subtitulos=_ajustes_de_subtitulos(preset.subtitulos),
         textura=_ajustes_de_textura(preset.textura),
+        sonido=_ajustes_de_sonido(preset.sonidos),
     )
 
 
@@ -185,6 +206,18 @@ def _ajustes_de_textura(config: ConfiguracionDeTextura | None) -> AjustesDeTextu
         activada=config.activada,
         intensidad_de_ruido=config.intensidad_de_ruido,
     )
+
+
+def _ajustes_de_sonido(config: ConfiguracionDeSonido | None) -> AjustesDeSonido:
+    """Interpreta ``preset.sonidos`` en :class:`~kota.core.render.AjustesDeSonido`.
+
+    ``config is None`` (el default no-op) produce
+    :class:`~kota.core.render.AjustesDeSonido` con sus propios defaults:
+    ``pop_activado=False``, sin ningún SFX mezclado.
+    """
+    if config is None:
+        return AjustesDeSonido()
+    return AjustesDeSonido(pop_activado=config.pop_activado)
 
 
 def texto_del_pedido_con_preset(

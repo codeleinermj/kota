@@ -37,6 +37,7 @@ from kota.estilos.interprete import (
 )
 from kota.estilos.preset import (
     ConfiguracionDeMovimiento,
+    ConfiguracionDeSonido,
     ConfiguracionDeSubtitulos,
     ConfiguracionDeTextura,
     Preset,
@@ -75,6 +76,13 @@ def test_los_dos_presets_doodle_tienen_pop_y_zoom_con_todo_activado() -> None:
         assert preset.movimiento.pop_activado is True
         assert preset.movimiento.cadencia_a_dos is True
         assert preset.movimiento.sacudida_en_enfasis is True
+
+
+def test_los_dos_presets_doodle_tienen_el_sfx_de_pop_activado() -> None:
+    """Change `doodle-sonidos`: los presets del catálogo activan el SFX de pop."""
+    for preset in listar_presets():
+        assert preset.sonidos is not None
+        assert preset.sonidos.pop_activado is True
 
 
 def test_obtener_preset_inexistente_levanta_error_de_usuario() -> None:
@@ -213,6 +221,7 @@ def test_preset_sin_subtitulos_ni_textura_reproduce_el_comportamiento_actual() -
     assert ajustes.subtitulos.color_de_palabra_clave is None
     assert ajustes.subtitulos.carpeta_de_fuentes is None
     assert ajustes.textura.activada is False
+    assert ajustes.sonido.pop_activado is False
 
 
 def test_preset_con_subtitulos_manuscritos_setea_fuente_carpeta_y_color_de_clave() -> None:
@@ -232,3 +241,20 @@ def test_preset_con_subtitulos_manuscritos_setea_fuente_carpeta_y_color_de_clave
     assert ajustes.subtitulos.color_de_palabra_clave == COLOR_ASS_ROJO
     assert ajustes.textura.activada is True
     assert ajustes.textura.intensidad_de_ruido == 12
+
+
+# --- Intérprete: sonidos (change `doodle-sonidos`) -----------------------------
+
+
+def test_preset_con_sonidos_pop_activado_pasa_el_flag_a_ajustes_de_sonido() -> None:
+    preset = Preset(
+        id="doodle-sfx",
+        nombre="Doodle SFX",
+        estilo_de_imagen="flat cartoon",
+        segundos_por_imagen=3.0,
+        sonidos=ConfiguracionDeSonido(pop_activado=True),
+    )
+
+    ajustes = aplicar_preset_a_ajustes_de_render(preset)
+
+    assert ajustes.sonido.pop_activado is True
