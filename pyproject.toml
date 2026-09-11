@@ -42,6 +42,13 @@ dev = [
 # es imposible que un test le pegue al servicio real por accidente (los tests del
 # proveedor inyectan un doble del módulo).
 voz-edge = ["edge-tts>=6.1,<8"]
+# azure-cognitiveservices-speech: mismas voces neuronales que edge-tts pero por la
+# puerta de adelante, con la clave del usuario (tier F0: 500.000 caracteres/mes
+# gratis) — change voz-azure-f0. Opcional y **fuera de `dev`** por las mismas dos
+# razones que edge-tts: es un binario pesado que no hace falta para el núcleo, y si
+# no está instalada en el entorno de tests es imposible que un test le pegue al
+# servicio real por accidente (los tests inyectan un doble del SDK).
+voz-azure = ["azure-cognitiveservices-speech>=1.40,<2"]
 
 [project.urls]
 Homepage = "https://github.com/codeleinermj/kota"
