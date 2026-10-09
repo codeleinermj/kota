@@ -50,6 +50,7 @@ from kota.core.esquema import Proyecto
 from kota.core.imagenes import emparejar_por_numero, listar_imagenes
 from kota.core.plan_de_render import FPS_POR_DEFECTO, construir_plan_de_render
 from kota.core.proyecto import cargar, carpeta_de_proyecto
+from kota.core.recursos import max_workers_recomendados
 from kota.core.registro import obtener_logger
 from kota.core.render import (
     AjustesDeMovimiento,
@@ -62,9 +63,8 @@ from kota.core.rutas import carpeta_de_sonidos_generados
 from kota.core.subtitulos_ass import ALTO_16_9, ANCHO_16_9
 from kota.estilos.catalogo import obtener_preset
 from kota.estilos.interprete import aplicar_preset_a_ajustes_de_render
-from kota.providers.base import PalabraConTiempo, ProveedorDeVoz
-from kota.providers.cache import sintetizar_con_cache
-from kota.providers.tiempos import repartir_palabras_por_silabas
+from kota.narracion import sintetizar_narracion
+from kota.providers.base import ProveedorDeVoz
 
 logger = obtener_logger(__name__)
 
@@ -356,30 +356,27 @@ def ejecutar_render_en_hilo(
             proyecto.escenas, listar_imagenes(carpeta / _NOMBRE_CARPETA_DE_IMAGENES)
         )
 
-        duraciones: list[float] = []
-        palabras_por_escena: list[list[PalabraConTiempo]] = []
-        audios: list[Path] = []
-        total_escenas = len(proyecto.escenas)
-        for posicion, escena in enumerate(proyecto.escenas, start=1):
-            if trabajo.cancelar.is_set():
-                trabajo.marcar_cancelado()
-                return
+        def _avisar_progreso_de_voz(grupo: int, total: int) -> None:
             trabajo.actualizar(
-                porcentaje=2.0 + 38.0 * posicion / max(total_escenas, 1),
-                mensaje=f"Sintetizando voz... {posicion}/{total_escenas}",
+                porcentaje=2.0 + 38.0 * grupo / max(total, 1),
+                mensaje=f"Sintetizando voz... párrafo {grupo}/{total}",
             )
-            resultado = sintetizar_con_cache(proveedor, escena.texto, carpeta_del_proyecto=carpeta)
-            palabras = resultado.palabras
-            if palabras is None:
-                palabras = repartir_palabras_por_silabas(escena.texto, 0.0, resultado.duracion)
-            duraciones.append(resultado.duracion)
-            palabras_por_escena.append(palabras)
-            audios.append(resultado.ruta)
+
+        resultado_de_narracion = sintetizar_narracion(
+            proyecto.escenas,
+            proveedor,
+            carpeta_del_proyecto=carpeta,
+            informar_progreso=_avisar_progreso_de_voz,
+            debe_cancelar=trabajo.cancelar.is_set,
+        )
+        if resultado_de_narracion is None:
+            trabajo.marcar_cancelado()
+            return
 
         plan = construir_plan_de_render(
             proyecto.escenas,
-            duraciones,
-            palabras_por_escena,
+            resultado_de_narracion.duraciones,
+            resultado_de_narracion.palabras_por_escena,
             imagenes=emparejamiento.por_escena,
             fps=fps,
         )
@@ -390,9 +387,14 @@ def ejecutar_render_en_hilo(
 
         trabajo.actualizar(porcentaje=42.0, mensaje="Armando la narración...")
         # `armar_narracion` es de `kota.cli`, pero es la lógica pura de unir el
-        # audio por escena (sin nada del modo "carpeta local"): reusarla acá
-        # evita reimplementar el mismo `atrim`/`apad`/concat en la API.
-        narracion = armar_narracion(plan, audios, carpeta)
+        # audio por grupo de síntesis (sin nada del modo "carpeta local"):
+        # reusarla acá evita reimplementar el mismo `atrim`/`apad`/concat en la API.
+        narracion = armar_narracion(
+            plan,
+            resultado_de_narracion.audios_por_grupo,
+            resultado_de_narracion.tamanos_de_grupo,
+            carpeta,
+        )
 
         total_tomas = len(plan.tomas)
 
@@ -412,6 +414,7 @@ def ejecutar_render_en_hilo(
             musica=musica,
             ancho=ancho,
             alto=alto,
+            max_workers=max_workers_recomendados(),
             avisar_progreso=_avisar_progreso,
             cancelar=trabajo.cancelar,
             ajustes_de_movimiento=ajustes_de_movimiento,

@@ -60,12 +60,12 @@ from kota.core.guion import dividir_guion
 from kota.core.imagenes import Emparejamiento, emparejar_por_numero, listar_imagenes
 from kota.core.pedido import ESTILO_POR_DEFECTO, FORMATO_POR_DEFECTO, texto_del_pedido
 from kota.core.plan_de_render import FPS_POR_DEFECTO, PlanDeRender, construir_plan_de_render
+from kota.core.recursos import max_workers_recomendados
 from kota.core.registro import obtener_logger
 from kota.core.render import renderizar
 from kota.core.subtitulos_ass import ALTO_16_9, ANCHO_16_9
-from kota.providers.base import PalabraConTiempo, ProveedorDeVoz
-from kota.providers.cache import sintetizar_con_cache
-from kota.providers.tiempos import repartir_palabras_por_silabas
+from kota.narracion import sintetizar_narracion
+from kota.providers.base import ProveedorDeVoz
 
 logger = obtener_logger(__name__)
 
@@ -218,23 +218,28 @@ def leer_guion(ruta: Path) -> str:
 
 def armar_narracion(
     plan: PlanDeRender,
-    audios: Sequence[Path],
+    audios_por_grupo: Sequence[Path],
+    tamanos_de_grupo: Sequence[int],
     carpeta_de_estado: Path,
 ) -> Path:
-    """Une el audio de cada escena en una sola narración con la duración del plan.
+    """Une el audio de cada grupo de síntesis en una sola narración con la duración del plan.
 
     :func:`kota.core.render.renderizar` pide la narración **completa** porque el
     plan de render es puro y no guarda rutas de audio. Armarla es de esta capa,
-    que es la que sabe qué bloque de voz corresponde a qué escena.
+    que es la que sabe qué bloque de voz corresponde a qué escenas.
 
-    Cada tramo se fuerza a durar **exactamente** lo que su toma ocupa en el plan
-    (``toma.fin - toma.inicio``, o sea la duración de la escena más su pausa):
-    se recorta con ``atrim`` si el archivo real salió más largo que la duración
-    declarada y se rellena con silencio (``apad``) si salió más corto. Es el
-    mismo argumento que el del acumulador en segundos de
-    :mod:`kota.core.plan_de_render`: sin ese anclaje, la diferencia entre la
-    duración que declara el proveedor y la del archivo se iría sumando escena a
-    escena hasta desincronizar la voz de las imágenes al final del video.
+    Un tramo **por grupo de síntesis** (``kota.narracion.sintetizar_narracion``),
+    no por escena: dentro de un grupo el audio ya salió de una sola síntesis
+    continua, así que cortarlo en tramos por escena y volver a concatenar
+    reintroduciría exactamente el corte que ese cambio quiso evitar. Cada tramo
+    se fuerza a durar **exactamente** lo que ocupan sus tomas en el plan
+    (``tomas_del_grupo[-1].fin - tomas_del_grupo[0].inicio``): se recorta con
+    ``atrim`` si el archivo real salió más largo que la duración declarada y se
+    rellena con silencio (``apad``) si salió más corto. Es el mismo argumento
+    que el del acumulador en segundos de :mod:`kota.core.plan_de_render`: sin
+    ese anclaje, la diferencia entre la duración que declara el proveedor y la
+    del archivo se iría sumando grupo a grupo hasta desincronizar la voz de las
+    imágenes al final del video.
 
     La unión usa el demuxer ``concat`` con los tramos nombrados de forma
     relativa y ``cwd`` en su carpeta, así que no hay que escapar rutas de
@@ -250,8 +255,13 @@ def armar_narracion(
 
     try:
         nombres: list[str] = []
-        for indice, (toma, audio) in enumerate(zip(plan.tomas, audios, strict=True)):
-            ocupa = toma.fin - toma.inicio
+        cursor = 0
+        for indice, (audio, tamano) in enumerate(
+            zip(audios_por_grupo, tamanos_de_grupo, strict=True)
+        ):
+            tomas_del_grupo = plan.tomas[cursor : cursor + tamano]
+            cursor += tamano
+            ocupa = tomas_del_grupo[-1].fin - tomas_del_grupo[0].inicio
             nombre = f"tramo_{indice:04d}.wav"
             ejecutar_ffmpeg(
                 [
@@ -379,36 +389,33 @@ def renderizar_carpeta(
 
     proveedor = proveedor_de_voz if proveedor_de_voz is not None else _proveedor_por_defecto()
     carpeta_de_estado = carpeta / NOMBRE_CARPETA_DE_ESTADO
-    duraciones: list[float] = []
-    palabras_por_escena: list[list[PalabraConTiempo]] = []
-    audios: list[Path] = []
-    for posicion, escena in enumerate(escenas, start=1):
-        informar(f"Sintetizando voz... {posicion}/{len(escenas)}")
-        resultado = sintetizar_con_cache(
-            proveedor, escena.texto, carpeta_del_proyecto=carpeta_de_estado
-        )
-        palabras = resultado.palabras
-        if palabras is None:
-            # El proveedor no da tiempos: el reparto aproximado es del llamador
-            # (ver `kota.core.plan_de_render`), y el llamador es esta función.
-            palabras = repartir_palabras_por_silabas(escena.texto, 0.0, resultado.duracion)
-        duraciones.append(resultado.duracion)
-        palabras_por_escena.append(palabras)
-        audios.append(resultado.ruta)
+    resultado_de_narracion = sintetizar_narracion(
+        escenas,
+        proveedor,
+        carpeta_del_proyecto=carpeta_de_estado,
+        informar_progreso=lambda g, total: informar(f"Sintetizando voz... párrafo {g}/{total}"),
+    )
+    assert resultado_de_narracion is not None  # este flujo no cancela
 
     plan = construir_plan_de_render(
         escenas,
-        duraciones,
-        palabras_por_escena,
+        resultado_de_narracion.duraciones,
+        resultado_de_narracion.palabras_por_escena,
         imagenes=emparejamiento.por_escena,
         fps=fps,
     )
-    narracion = armar_narracion(plan, audios, carpeta_de_estado)
+    narracion = armar_narracion(
+        plan,
+        resultado_de_narracion.audios_por_grupo,
+        resultado_de_narracion.tamanos_de_grupo,
+        carpeta_de_estado,
+    )
 
     destino = carpeta / NOMBRE_CARPETA_DE_SALIDA / NOMBRE_DEL_VIDEO
+    workers = max_workers_recomendados()
     informar(
-        f"Renderizando {len(plan.tomas)} escena(s), {plan.duracion_total:.1f} s de video... "
-        "esto puede tardar unos minutos."
+        f"Renderizando {len(plan.tomas)} escena(s), {plan.duracion_total:.1f} s de video "
+        f"({workers} en paralelo)... esto puede tardar unos minutos."
     )
     renderizar(
         plan,
@@ -418,6 +425,7 @@ def renderizar_carpeta(
         musica=musica,
         ancho=ancho,
         alto=alto,
+        max_workers=workers,
     )
     informar(f"Listo: {destino}")
     return destino

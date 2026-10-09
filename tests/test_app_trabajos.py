@@ -20,7 +20,7 @@ from PIL import Image
 from kota.api.app import crear_app
 from kota.cli import construir_proveedor as _construir_proveedor_real
 from kota.core.render import MODO_POP_Y_ZOOM
-from kota.estilos.catalogo import ID_STICKMAN_DOODLE
+from kota.estilos.catalogo import ID_DOODLE
 
 GUION_DOS_ESCENAS = (
     "# Uno\nLa primera escena de esta prueba.\n\n# Dos\nLa segunda escena de esta prueba."
@@ -144,7 +144,7 @@ def test_crear_con_preset_pasa_ajustes_de_movimiento_al_render(
     necesidad de inspeccionar el MP4 resultante)."""
     client = app.test_client()
     id_proyecto = _crear_proyecto_listo_para_renderizar(client)
-    client.post(f"/api/proyectos/{id_proyecto}/preset", json={"preset_id": ID_STICKMAN_DOODLE})
+    client.post(f"/api/proyectos/{id_proyecto}/preset", json={"preset_id": ID_DOODLE})
 
     llamadas: list[dict[str, object]] = []
 

@@ -451,14 +451,15 @@ label.ancho {
   outline-color: var(--acento-1);
 }
 
-.grid-miniaturas img {
+.grid-miniaturas img,
+.grid-miniaturas video {
   width: 100%;
   aspect-ratio: 1;
   object-fit: cover;
   border-radius: var(--radio-sm);
   border: 1px solid var(--borde);
   display: block;
-  pointer-events: none; /* el drag agarra la <figure>, no la <img> */
+  pointer-events: none; /* el drag agarra la <figure>, no la <img>/<video> */
 }
 
 .grid-miniaturas .numero-de-escena {

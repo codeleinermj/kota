@@ -83,7 +83,10 @@ export const api = {
       cuerpoJson({ texto, segundos_por_imagen: segundosPorImagen })
     ),
 
-  obtenerPedido: (idProyecto) => json(`/api/proyectos/${idProyecto}/pedido`),
+  /** `cantidadDeVideo` (change `pedido-de-escenas-de-video`): cuántas escenas
+   * marcar `[VIDEO]` en el pedido, repartidas a lo largo de todo el video. */
+  obtenerPedido: (idProyecto, cantidadDeVideo = 0) =>
+    json(`/api/proyectos/${idProyecto}/pedido?cantidad_de_video=${cantidadDeVideo}`),
 
   listarEstilos: () => json("/api/estilos"),
 
@@ -97,7 +100,8 @@ export const api = {
   establecerVoz: (idProyecto, vozId) =>
     json(`/api/proyectos/${idProyecto}/voz`, cuerpoJson({ voz_id: vozId })),
 
-  urlDescargaPedido: (idProyecto) => `/api/proyectos/${idProyecto}/pedido?descargar=1`,
+  urlDescargaPedido: (idProyecto, cantidadDeVideo = 0) =>
+    `/api/proyectos/${idProyecto}/pedido?descargar=1&cantidad_de_video=${cantidadDeVideo}`,
 
   subirImagenes: (idProyecto, archivos) => {
     const formulario = new FormData();

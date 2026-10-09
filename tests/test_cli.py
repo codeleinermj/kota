@@ -247,7 +247,10 @@ def test_renderizar_carpeta_produce_el_video_con_la_duracion_del_guion(tmp_path:
 
     assert _duracion_de(destino) == pytest.approx(_duracion_esperada(GUION_DE_PRUEBA), abs=0.3)
     assert any("3 escena(s)" in mensaje for mensaje in mensajes)
-    assert any("Sintetizando voz... 3/3" in mensaje for mensaje in mensajes)
+    # `GUION_DE_PRUEBA` son 3 líneas sin línea en blanco entre ellas: cada línea
+    # es su propio párrafo (D3 de `_parrafos`), así que siguen siendo 3 grupos
+    # de síntesis (uno por escena) — solo cambia el texto del mensaje.
+    assert any("Sintetizando voz... párrafo 3/3" in mensaje for mensaje in mensajes)
 
 
 def test_renderizar_carpeta_avisa_de_la_imagen_que_falta_y_renderiza_igual(tmp_path: Path) -> None:

@@ -213,11 +213,19 @@ function actualizarResumenEscenas() {
 
 function actualizarBloquePedido() {
   el("bloque-pedido").hidden = estado.proyecto.escenas.length === 0;
+  el("campo-cantidad-de-video").max = String(estado.proyecto.escenas.length);
   actualizarEnlaceDeDescarga();
 }
 
+function cantidadDeVideoElegida() {
+  const cantidad = Number(el("campo-cantidad-de-video").value);
+  return Number.isFinite(cantidad) && cantidad > 0 ? Math.trunc(cantidad) : 0;
+}
+
 el("btn-copiar-pedido").addEventListener("click", async () => {
-  const respuesta = await conAviso(() => api.obtenerPedido(estado.proyecto.id));
+  const respuesta = await conAviso(() =>
+    api.obtenerPedido(estado.proyecto.id, cantidadDeVideoElegida())
+  );
   if (respuesta === undefined) return;
   try {
     await navigator.clipboard.writeText(respuesta.pedido);
@@ -232,9 +240,14 @@ el("btn-copiar-pedido").addEventListener("click", async () => {
   }
 });
 
+el("campo-cantidad-de-video").addEventListener("input", actualizarEnlaceDeDescarga);
+
 function actualizarEnlaceDeDescarga() {
   if (!estado.proyecto) return;
-  el("lnk-descargar-pedido").href = api.urlDescargaPedido(estado.proyecto.id);
+  el("lnk-descargar-pedido").href = api.urlDescargaPedido(
+    estado.proyecto.id,
+    cantidadDeVideoElegida()
+  );
 }
 
 // --- Paso 2: Imágenes -------------------------------------------------------
@@ -263,8 +276,37 @@ campoImagenesEl.addEventListener("change", () => {
   campoImagenesEl.value = "";
 });
 
-async function subirArchivos(archivos) {
-  if (archivos.length === 0) return;
+/** Orden natural (``"2.png"`` antes que ``"10.png"``), no alfabético. El
+ * navegador NO garantiza que `input.files`/`dataTransfer.files` respete el
+ * orden en el que el usuario seleccionó los archivos en el explorador — en la
+ * práctica, con 10 o más archivos numerados, suele devolverlos en orden
+ * alfabético de texto ("1", "10", "11", ..., "2", "20", ...), no numérico
+ * (bug real reportado por el usuario: subía los archivos ya numerados en
+ * orden y Kota los recibía desordenados). Se ordenan acá, del lado del
+ * cliente, antes de mandarlos — el servidor después los numera 1:1 según el
+ * orden en que le llegan (`subir_imagenes` en `app.py`), así que si acá ya
+ * llegan en el orden correcto, terminan en la escena correcta. */
+function compararOrdenNatural(a, b) {
+  const partesA = a.split(/(\d+)/);
+  const partesB = b.split(/(\d+)/);
+  const longitud = Math.max(partesA.length, partesB.length);
+  for (let i = 0; i < longitud; i++) {
+    const parteA = partesA[i] ?? "";
+    const parteB = partesB[i] ?? "";
+    if (parteA === parteB) continue;
+    const numeroA = Number(parteA);
+    const numeroB = Number(parteB);
+    const esNumeroA = parteA !== "" && !Number.isNaN(numeroA);
+    const esNumeroB = parteB !== "" && !Number.isNaN(numeroB);
+    if (esNumeroA && esNumeroB) return numeroA - numeroB;
+    return parteA < parteB ? -1 : 1;
+  }
+  return 0;
+}
+
+async function subirArchivos(archivosSinOrdenar) {
+  if (archivosSinOrdenar.length === 0) return;
+  const archivos = [...archivosSinOrdenar].sort((a, b) => compararOrdenNatural(a.name, b.name));
 
   const progresoEl = el("progreso-subida");
   const barraEl = el("barra-subida");
@@ -305,6 +347,15 @@ let indiceArrastrado = null;
  * de la misma página, así que no hace falta serializar nada — más simple
  * y sin los casos borde de parsear `dataTransfer` en `dragover`. */
 
+const EXTENSIONES_DE_VIDEO = new Set([".mp4", ".mov", ".webm", ".m4v"]);
+/** Mismo criterio que `EXTENSIONES_DE_VIDEO` en `kota.core.imagenes` — acá
+ * solo decide qué elemento de HTML mostrar en la miniatura, no cambia el
+ * emparejamiento (eso lo sigue decidiendo el backend). */
+function esNombreDeVideo(nombre) {
+  const punto = nombre.lastIndexOf(".");
+  return punto !== -1 && EXTENSIONES_DE_VIDEO.has(nombre.slice(punto).toLowerCase());
+}
+
 function actualizarMiniaturas() {
   const contenedor = el("miniaturas");
   contenedor.innerHTML = "";
@@ -315,11 +366,20 @@ function actualizarMiniaturas() {
     figura.draggable = true;
     figura.dataset.indice = String(indice);
 
-    const img = document.createElement("img");
-    img.src = api.urlImagen(estado.proyecto.id, nombre);
-    img.alt = nombre;
-    img.loading = "lazy";
-    figura.appendChild(img);
+    if (esNombreDeVideo(nombre)) {
+      const video = document.createElement("video");
+      video.src = api.urlImagen(estado.proyecto.id, nombre);
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = "metadata";
+      figura.appendChild(video);
+    } else {
+      const img = document.createElement("img");
+      img.src = api.urlImagen(estado.proyecto.id, nombre);
+      img.alt = nombre;
+      img.loading = "lazy";
+      figura.appendChild(img);
+    }
 
     const numero = numeroDeEscenaEnNombre(nombre);
     if (numero !== null) {
@@ -561,6 +621,14 @@ function escucharProgreso() {
       detenerProgreso();
       el("btn-crear").disabled = false;
       if (snapshot.fase === "completado") mostrarResultado();
+      if (snapshot.fase === "cancelado") {
+        // Sin esto la caja de progreso se queda mostrando "Cancelado." con el
+        // botón Cancelar deshabilitado para siempre — se ve congelada, aunque
+        // "Crear video" ya esté habilitado arriba (bug real reportado por el
+        // usuario). Ocultarla vuelve el paso a su estado limpio, listo para
+        // reintentar.
+        el("caja-progreso").hidden = true;
+      }
       if (snapshot.fase === "error") {
         // El aviso de arriba (`mostrarAviso`) ahora es sticky, pero además
         // se repite el detalle acá, en el mismo cuadro de progreso donde el

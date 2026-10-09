@@ -55,6 +55,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import shutil
+import tempfile
 import threading
 import uuid
 from pathlib import Path
@@ -83,8 +84,13 @@ from kota.api.trabajos import (
 from kota.cli import VOCES_DISPONIBLES, VOZ_EDGE, construir_proveedor
 from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 from kota.core.escenas import aplicar_division
-from kota.core.ffmpeg import encontrar_ffmpeg
-from kota.core.imagenes import emparejar_por_numero, listar_imagenes, numero_de_escena_en_nombre
+from kota.core.ffmpeg import ejecutar_ffmpeg, encontrar_ffmpeg
+from kota.core.imagenes import (
+    EXTENSIONES_DE_VIDEO,
+    emparejar_por_numero,
+    listar_imagenes,
+    numero_de_escena_en_nombre,
+)
 from kota.core.pedido import ESTILO_POR_DEFECTO, FORMATO_POR_DEFECTO, texto_del_pedido
 from kota.core.plan_de_render import FPS_POR_DEFECTO
 from kota.core.proyecto import cargar, carpeta_de_proyecto, crear, guardar, listar
@@ -375,8 +381,17 @@ def _registrar_rutas(app: Flask, registro_de_trabajos: RegistroDeTrabajos) -> No
     @app.get("/api/proyectos/<id_proyecto>/pedido")
     def obtener_pedido(id_proyecto: str) -> Response:
         proyecto = cargar(id_proyecto)
+        try:
+            cantidad_de_video = int(request.args.get("cantidad_de_video", 0))
+        except ValueError:
+            cantidad_de_video = 0
         texto = texto_del_pedido(
-            proyecto.escenas, estilo=ESTILO_POR_DEFECTO, formato=FORMATO_POR_DEFECTO
+            proyecto.escenas,
+            estilo=ESTILO_POR_DEFECTO,
+            formato=FORMATO_POR_DEFECTO,
+            nombre=proyecto.nombre,
+            cantidad_de_video=cantidad_de_video,
+            segundos_por_video=proyecto.segundos_por_imagen,
         )
         if request.args.get("descargar") == "1":
             return Response(
@@ -388,6 +403,26 @@ def _registrar_rutas(app: Flask, registro_de_trabajos: RegistroDeTrabajos) -> No
 
     @app.post("/api/proyectos/<id_proyecto>/imagenes")
     def subir_imagenes(id_proyecto: str) -> Response:
+        """Guarda las imágenes subidas, numeradas por **orden de subida**.
+
+        No confía en el nombre original del archivo para decidir a qué
+        escena corresponde (bug real reportado por el usuario: no hay
+        evidencia de cómo nombra Google Flow sus descargas —ver el docstring
+        de `kota.core.imagenes`— y en la práctica esos nombres no traen un
+        número de escena utilizable, así que `emparejar_por_numero` los
+        matcheaba con lo que encontraba por casualidad en el nombre, o los
+        dejaba sin escena: el resultado se veía como "sube las imágenes en
+        orden y las desordena"). Acá se renombra cada archivo a `NNN.ext`
+        según la posición en la que llegó dentro de esta subida, continuando
+        después del número más alto que ya exista en la carpeta —así el
+        orden en que el usuario las selecciona (que es, en la práctica, el
+        único orden que puede controlar) es el que manda.
+
+        Para corregir una escena puntual después de subir todo: borrar esa
+        imagen y volver a subir el reemplazo (queda al final) y arrastrarla a
+        su posición con el reordenamiento manual — no hay forma de "insertar"
+        en una posición específica solo con el nombre del archivo.
+        """
         proyecto = cargar(id_proyecto)
         archivos = request.files.getlist("imagenes")
         if not archivos:
@@ -396,17 +431,34 @@ def _registrar_rutas(app: Flask, registro_de_trabajos: RegistroDeTrabajos) -> No
         carpeta_de_imagenes = carpeta_de_proyecto(id_proyecto) / NOMBRE_CARPETA_DE_IMAGENES
         carpeta_de_imagenes.mkdir(parents=True, exist_ok=True)
 
+        numeros_existentes = [
+            numero
+            for numero in (
+                numero_de_escena_en_nombre(archivo.name)
+                for archivo in listar_imagenes(carpeta_de_imagenes)
+            )
+            if numero is not None
+        ]
+        siguiente_numero = max(numeros_existentes, default=0) + 1
+
         guardadas: list[str] = []
         rechazadas: list[str] = []
         for archivo in archivos:
             nombre_original = archivo.filename or "(sin nombre)"
             datos = archivo.read()
-            if not _es_imagen_valida(datos):
+            extension = Path(secure_filename(nombre_original)).suffix.lower()
+            if extension in EXTENSIONES_DE_VIDEO:
+                valido = _es_video_valido(datos)
+            else:
+                valido = _es_imagen_valida(datos)
+                extension = extension or ".png"
+            if not valido:
                 rechazadas.append(nombre_original)
                 continue
-            nombre = secure_filename(nombre_original) or f"imagen_{len(guardadas) + 1}.png"
+            nombre = f"{siguiente_numero:03d}{extension}"
             (carpeta_de_imagenes / nombre).write_bytes(datos)
             guardadas.append(nombre)
+            siguiente_numero += 1
 
         emparejamiento = emparejar_por_numero(
             proyecto.escenas, listar_imagenes(carpeta_de_imagenes)
@@ -679,8 +731,8 @@ def _renombrar_por_orden(carpeta_de_imagenes: Path, rutas_en_orden: list[Path]) 
         ruta_original.unlink(missing_ok=True)
 
     nombres_finales: list[str] = []
-    for indice, (temporal, extension) in enumerate(temporales, start=1):
-        nombre_final = f"{indice:03d}{extension}"
+    for indice_final, (temporal, extension) in enumerate(temporales, start=1):
+        nombre_final = f"{indice_final:03d}{extension}"
         temporal.rename(carpeta_de_imagenes / nombre_final)
         nombres_finales.append(nombre_final)
     return nombres_finales
@@ -702,3 +754,28 @@ def _es_imagen_valida(datos: bytes) -> bool:
     except Exception:  # noqa: BLE001 - cualquier fallo de Pillow es "no es imagen"
         return False
     return True
+
+
+def _es_video_valido(datos: bytes) -> bool:
+    """``True`` si ``datos`` son el contenido real de un video que FFmpeg puede leer
+    (change ``mezclar-video-e-imagenes``).
+
+    A diferencia de una imagen, no hay forma de validar un video sin
+    escribirlo a disco primero: FFmpeg no lee de memoria como Pillow. Se
+    decodifica solo el primer segundo (``-t 1``) — alcanza para confirmar que
+    el contenedor y el códec son legibles sin pagar el costo de un clip
+    largo — y el archivo temporal se borra apenas termina, se haya validado
+    o no.
+    """
+    if not datos:
+        return False
+    with tempfile.NamedTemporaryFile(suffix=".tmp", delete=False) as temporal:
+        temporal.write(datos)
+        ruta_temporal = Path(temporal.name)
+    try:
+        ejecutar_ffmpeg(["-i", str(ruta_temporal), "-t", "1", "-f", "null", "-"], timeout=10)
+        return True
+    except ErrorDeSistema:
+        return False
+    finally:
+        ruta_temporal.unlink(missing_ok=True)

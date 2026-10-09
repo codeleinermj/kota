@@ -64,6 +64,14 @@
           Copiá este texto y pegalo en tu generador de imágenes preferido (GPT, Google Flow,
           etc.); te va a dar un prompt numerado por escena.
         </p>
+        <label>
+          Escenas en video (repartidas a lo largo de todo el video)
+          <input id="campo-cantidad-de-video" type="number" min="0" step="1" value="0">
+        </label>
+        <p class="ayuda">
+          El resto queda como imagen fija. Kota elige cuáles, repartidas parejo de principio a
+          fin, y le pide a la LLM un prompt de movimiento para esas — no una imagen.
+        </p>
         <div class="fila">
           <button id="btn-copiar-pedido" class="btn">Copiar pedido</button>
           <a id="lnk-descargar-pedido" class="btn fantasma" href="#">Descargar .txt</a>
@@ -79,14 +87,16 @@
     <section id="paso-2" class="panel" hidden>
       <h2>2. Imágenes</h2>
       <p class="ayuda">
-        Subí una imagen por escena. Kota empareja cada imagen con su escena por el número que
-        tenga en el nombre de archivo (por ejemplo <code>047.png</code> o
-        <code>escena_47.png</code>).
+        Subí una imagen o un clip de video corto por escena, <b>en el mismo orden que tus
+        escenas</b> — se pueden mezclar libremente, cada escena elige lo que le queda mejor. Si
+        los archivos ya tienen un número en el nombre (como te pide el pedido de prompts), Kota
+        los ordena por ese número antes de subirlos; si no, los sube en el orden en que los
+        seleccionaste. Si te equivocaste de orden, arrastrá las miniaturas para acomodarlas.
       </p>
       <div id="zona-arrastrar" class="zona" tabindex="0">
-        <div><b>Arrastrá tus imágenes acá</b> o hacé clic para elegirlas</div>
-        <div class="suave">PNG, JPG o WEBP — se suben en tandas de 20</div>
-        <input id="campo-imagenes" type="file" accept="image/*" multiple hidden>
+        <div><b>Arrastrá tus imágenes o videos acá</b> o hacé clic para elegirlos</div>
+        <div class="suave">PNG, JPG, WEBP, MP4, MOV o WEBM — se suben en tandas de 20</div>
+        <input id="campo-imagenes" type="file" accept="image/*,video/*" multiple hidden>
       </div>
       <p id="estado-subida" class="ayuda"></p>
       <div id="progreso-subida" class="progreso" hidden><div id="barra-subida"></div></div>

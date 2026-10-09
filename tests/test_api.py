@@ -17,7 +17,8 @@ from PIL import Image
 
 from kota.api.app import crear_app
 from kota.core.errores import ErrorDeSistema
-from kota.estilos.catalogo import ID_STICKMAN_DOODLE, listar_presets
+from kota.core.ffmpeg import ejecutar_ffmpeg
+from kota.estilos.catalogo import ID_DOODLE, listar_presets
 
 TEXTO_DE_UNA_ESCENA = "Hola mundo, esto es una prueba."
 """Suficientemente corto para producir una única escena (número 1) con el
@@ -36,6 +37,25 @@ def _png_valido() -> bytes:
     buffer = io.BytesIO()
     Image.new("RGB", (4, 4), color="red").save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def _mp4_valido(tmp_path: Path) -> bytes:
+    """Un MP4 real y corto (fuente `lavfi color=`), para probar la subida de video."""
+    ruta = tmp_path / "_fuente.mp4"
+    ejecutar_ffmpeg(
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=64x64:d=0.5:r=10",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(ruta),
+        ]
+    )
+    return ruta.read_bytes()
 
 
 def _crear_proyecto(cliente, nombre: str = "Mi video") -> str:
@@ -180,17 +200,102 @@ def test_subir_imagen_valida_se_empareja_con_la_escena(cliente):
 
     respuesta = cliente.post(
         f"/api/proyectos/{id_proyecto}/imagenes",
-        data={"imagenes": (io.BytesIO(_png_valido()), "1.png")},
+        data={"imagenes": (io.BytesIO(_png_valido()), "cualquier_nombre_de_flow.png")},
         content_type="multipart/form-data",
     )
     assert respuesta.status_code == 200
     cuerpo = respuesta.get_json()
-    assert cuerpo["guardadas"] == ["1.png"]
+    # Se renombra por orden de subida (bug real: Google Flow no da nombres con
+    # número de escena utilizable), no se conserva el nombre original.
+    assert cuerpo["guardadas"] == ["001.png"]
     assert cuerpo["escenas_sin_imagen"] == []
 
-    servido = cliente.get(f"/p/{id_proyecto}/imagenes/1.png")
+    servido = cliente.get(f"/p/{id_proyecto}/imagenes/001.png")
     assert servido.status_code == 200
     assert servido.data == _png_valido()
+
+
+def test_subir_un_video_valido_se_acepta_y_conserva_su_extension(cliente, tmp_path):
+    """Change `mezclar-video-e-imagenes`: una escena puede ilustrarse con un
+    clip de video corto en vez de una imagen fija."""
+    id_proyecto = _crear_proyecto(cliente)
+
+    respuesta = cliente.post(
+        f"/api/proyectos/{id_proyecto}/imagenes",
+        data={"imagenes": (io.BytesIO(_mp4_valido(tmp_path)), "clip.mp4")},
+        content_type="multipart/form-data",
+    )
+
+    assert respuesta.status_code == 200
+    cuerpo = respuesta.get_json()
+    assert cuerpo["guardadas"] == ["001.mp4"]
+    assert cuerpo["rechazadas"] == []
+
+
+def test_subir_un_archivo_con_extension_de_video_pero_contenido_invalido_es_rechazado(cliente):
+    respuesta = cliente.post(
+        f"/api/proyectos/{_crear_proyecto(cliente)}/imagenes",
+        data={"imagenes": (io.BytesIO(b"esto no es un video, es texto plano"), "clip.mp4")},
+        content_type="multipart/form-data",
+    )
+
+    assert respuesta.status_code == 200
+    cuerpo = respuesta.get_json()
+    assert cuerpo["guardadas"] == []
+    assert cuerpo["rechazadas"] == ["clip.mp4"]
+
+
+def test_subir_imagenes_y_videos_mezclados_en_una_sola_subida_se_numeran_juntos(cliente, tmp_path):
+    respuesta = cliente.post(
+        f"/api/proyectos/{_crear_proyecto(cliente)}/imagenes",
+        data={
+            "imagenes": [
+                (io.BytesIO(_png_valido()), "una_imagen.png"),
+                (io.BytesIO(_mp4_valido(tmp_path)), "un_video.mp4"),
+            ]
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert respuesta.status_code == 200
+    assert respuesta.get_json()["guardadas"] == ["001.png", "002.mp4"]
+
+
+def test_subir_varias_imagenes_las_numera_por_orden_de_subida_no_por_su_nombre(cliente):
+    """Bug real reportado por el usuario: subía las imágenes en el orden
+    correcto pero Kota las desordenaba. Causa: se guardaban con su nombre
+    original, y Google Flow no las nombra con un número de escena utilizable
+    (no hay evidencia real de su convención — ver `kota.core.imagenes`), así
+    que el emparejamiento por número quedaba a la suerte de lo que hubiera en
+    el nombre. Ahora se numeran por la posición en la que llegan en la
+    subida, sin importar el nombre original."""
+    id_proyecto = _crear_proyecto(cliente)
+    texto_de_tres_escenas = (
+        "Primera escena de la prueba.\n\n"
+        "Segunda escena de la prueba.\n\n"
+        "Tercera escena de la prueba."
+    )
+    cliente.post(
+        f"/api/proyectos/{id_proyecto}/guion",
+        json={"texto": texto_de_tres_escenas, "segundos_por_imagen": 3.0},
+    )
+
+    respuesta = cliente.post(
+        f"/api/proyectos/{id_proyecto}/imagenes",
+        data={
+            "imagenes": [
+                (io.BytesIO(_png_valido()), "IMG_9981.png"),  # sería la escena 9981
+                (io.BytesIO(_png_valido()), "descarga (12).png"),  # sería la escena 12
+                (io.BytesIO(_png_valido()), "Untitled.png"),  # no tiene ningún número
+            ]
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert respuesta.status_code == 200
+    cuerpo = respuesta.get_json()
+    assert cuerpo["guardadas"] == ["001.png", "002.png", "003.png"]
+    assert cuerpo["escenas_sin_imagen"] == []  # las 3 escenas quedaron emparejadas
 
 
 def test_subir_archivo_que_no_es_imagen_de_verdad_es_rechazado(cliente):
@@ -245,9 +350,10 @@ def test_listar_imagenes_devuelve_lo_ya_subido(cliente):
 
     assert respuesta.status_code == 200
     imagenes = respuesta.get_json()["imagenes"]
-    assert [i["nombre"] for i in imagenes] == ["1.png", "2.png"]
+    # Numeradas por orden de subida, no por el nombre original del archivo.
+    assert [i["nombre"] for i in imagenes] == ["001.png", "002.png"]
     assert imagenes[0]["numero_de_escena"] == 1
-    assert imagenes[0]["url"] == f"/p/{id_proyecto}/imagenes/1.png"
+    assert imagenes[0]["url"] == f"/p/{id_proyecto}/imagenes/001.png"
 
 
 def test_listar_imagenes_de_proyecto_sin_imagenes_devuelve_lista_vacia(cliente):
@@ -263,12 +369,12 @@ def test_borrar_una_imagen_la_saca_de_la_lista(cliente):
     _subir(cliente, id_proyecto, "1.png")
     _subir(cliente, id_proyecto, "2.png")
 
-    respuesta = cliente.delete(f"/api/proyectos/{id_proyecto}/imagenes/1.png")
+    respuesta = cliente.delete(f"/api/proyectos/{id_proyecto}/imagenes/001.png")
 
     assert respuesta.status_code == 200
-    assert respuesta.get_json()["borrada"] == "1.png"
+    assert respuesta.get_json()["borrada"] == "001.png"
     restantes = cliente.get(f"/api/proyectos/{id_proyecto}/imagenes").get_json()["imagenes"]
-    assert [i["nombre"] for i in restantes] == ["2.png"]
+    assert [i["nombre"] for i in restantes] == ["002.png"]
 
 
 def test_borrar_imagen_inexistente_da_404(cliente):
@@ -297,7 +403,7 @@ def test_borrar_todas_las_imagenes_vacia_la_carpeta(cliente):
     respuesta = cliente.delete(f"/api/proyectos/{id_proyecto}/imagenes")
 
     assert respuesta.status_code == 200
-    assert sorted(respuesta.get_json()["borradas"]) == ["1.png", "2.png"]
+    assert sorted(respuesta.get_json()["borradas"]) == ["001.png", "002.png"]
     assert cliente.get(f"/api/proyectos/{id_proyecto}/imagenes").get_json()["imagenes"] == []
 
 
@@ -309,17 +415,18 @@ def test_reordenar_imagenes_renombra_segun_el_orden_pedido(cliente):
     _subir(cliente, id_proyecto, "1.png")
     _subir(cliente, id_proyecto, "2.png")
     _subir(cliente, id_proyecto, "3.png")
+    # Subidas en orden, así que ya quedaron numeradas 001/002/003 al subir.
 
     respuesta = cliente.post(
         f"/api/proyectos/{id_proyecto}/imagenes/orden",
-        json={"orden": ["3.png", "1.png", "2.png"]},
+        json={"orden": ["003.png", "001.png", "002.png"]},
     )
 
     assert respuesta.status_code == 200
     assert respuesta.get_json()["orden"] == ["001.png", "002.png", "003.png"]
     imagenes = cliente.get(f"/api/proyectos/{id_proyecto}/imagenes").get_json()["imagenes"]
     assert [i["nombre"] for i in imagenes] == ["001.png", "002.png", "003.png"]
-    # La que era "3.png" pasó a la posición 1 → sigue siendo la misma imagen.
+    # La que era "003.png" pasó a la posición 1 → sigue siendo la misma imagen.
     assert cliente.get(f"/p/{id_proyecto}/imagenes/001.png").data == _png_valido()
 
 
@@ -329,13 +436,13 @@ def test_reordenar_con_un_nombre_inexistente_no_toca_nada(cliente):
 
     respuesta = cliente.post(
         f"/api/proyectos/{id_proyecto}/imagenes/orden",
-        json={"orden": ["1.png", "no-existe.png"]},
+        json={"orden": ["001.png", "no-existe.png"]},
     )
 
     assert respuesta.status_code == 404
     # Nada se renombró: la validación corre ANTES de tocar cualquier archivo.
     imagenes = cliente.get(f"/api/proyectos/{id_proyecto}/imagenes").get_json()["imagenes"]
-    assert [i["nombre"] for i in imagenes] == ["1.png"]
+    assert [i["nombre"] for i in imagenes] == ["001.png"]
 
 
 def test_reordenar_imagenes_no_pierde_archivos_si_falla_a_mitad_de_camino(cliente, monkeypatch):
@@ -360,13 +467,13 @@ def test_reordenar_imagenes_no_pierde_archivos_si_falla_a_mitad_de_camino(client
 
     respuesta = cliente.post(
         f"/api/proyectos/{id_proyecto}/imagenes/orden",
-        json={"orden": ["1.png", "2.png"]},
+        json={"orden": ["001.png", "002.png"]},
     )
 
     assert respuesta.status_code == 500
     assert respuesta.get_json()["codigo"] == "reordenar_imagenes_fallido"
     imagenes = cliente.get(f"/api/proyectos/{id_proyecto}/imagenes").get_json()["imagenes"]
-    assert sorted(i["nombre"] for i in imagenes) == ["1.png", "2.png"]
+    assert sorted(i["nombre"] for i in imagenes) == ["001.png", "002.png"]
     # Sin temporales huérfanos.
     carpeta = _carpeta_de_imagenes_de(cliente, id_proyecto)
     assert not list(carpeta.glob(".__reorder_*"))
@@ -478,14 +585,14 @@ def test_establecer_preset_valido_lo_guarda_en_el_proyecto(cliente):
     id_proyecto = _crear_proyecto(cliente)
 
     respuesta = cliente.post(
-        f"/api/proyectos/{id_proyecto}/preset", json={"preset_id": ID_STICKMAN_DOODLE}
+        f"/api/proyectos/{id_proyecto}/preset", json={"preset_id": ID_DOODLE}
     )
 
     assert respuesta.status_code == 200
-    assert respuesta.get_json()["preset_id"] == ID_STICKMAN_DOODLE
+    assert respuesta.get_json()["preset_id"] == ID_DOODLE
     # Se persiste de verdad: releer el proyecto lo confirma.
     releido = cliente.get(f"/api/proyectos/{id_proyecto}")
-    assert releido.get_json()["preset_id"] == ID_STICKMAN_DOODLE
+    assert releido.get_json()["preset_id"] == ID_DOODLE
 
 
 def test_establecer_preset_inexistente_devuelve_404_sin_guardar(cliente):
