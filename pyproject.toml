@@ -29,8 +29,16 @@ classifiers = [
 # Flask: capa HTTP que expone kota.core al asistente web (change
 # api-http-y-validacion). Pillow: valida el *contenido* real de una imagen
 # subida (no solo su extensión) antes de guardarla — el hueco que tenía el
-# boceto (`videofacil/app.py`).
-dependencies = ["pydantic>=2.12,<3", "imageio-ffmpeg>=0.5,<1", "flask>=3.0,<4", "pillow>=11.0"]
+# boceto (`videofacil/app.py`). psutil: lee la RAM disponible para decidir
+# cuántas tomas renderizar en paralelo sin que cada colaborador tenga que
+# ajustarlo a mano según su máquina (change `recursos-de-la-maquina`).
+dependencies = [
+    "pydantic>=2.12,<3",
+    "imageio-ffmpeg>=0.5,<1",
+    "flask>=3.0,<4",
+    "pillow>=11.0",
+    "psutil>=6.0,<8",
+]
 
 [project.optional-dependencies]
 dev = [

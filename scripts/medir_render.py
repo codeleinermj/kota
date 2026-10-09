@@ -54,8 +54,8 @@ from kota.cli import armar_narracion
 from kota.core import render
 from kota.core.esquema import Escena
 from kota.core.plan_de_render import construir_plan_de_render
+from kota.narracion import sintetizar_narracion
 from kota.providers.falso import ProveedorDeVozFalso
-from kota.providers.tiempos import repartir_palabras_por_silabas
 
 ESCENAS_POR_DEFECTO = 25
 ANCHO_POR_DEFECTO = 1280
@@ -210,31 +210,26 @@ def medir_una_corrida(
     toma) y finalmente renderiza.
     """
     carpeta_de_estado = carpeta / ".kota"
-    carpeta_de_audio = carpeta_de_estado / "voz"
-    carpeta_de_audio.mkdir(parents=True, exist_ok=True)
 
     proveedor = ProveedorDeVozFalso()
-    duraciones: list[float] = []
-    palabras_por_escena = []
-    audios: list[Path] = []
-    for escena in escenas:
-        destino = carpeta_de_audio / f"escena_{escena.numero:03d}.wav"
-        resultado = proveedor.sintetizar(escena.texto, destino)
-        palabras = resultado.palabras
-        if palabras is None:
-            palabras = repartir_palabras_por_silabas(escena.texto, 0.0, resultado.duracion)
-        duraciones.append(resultado.duracion)
-        palabras_por_escena.append(palabras)
-        audios.append(resultado.ruta)
+    resultado_de_narracion = sintetizar_narracion(
+        escenas, proveedor, carpeta_del_proyecto=carpeta_de_estado
+    )
+    assert resultado_de_narracion is not None  # este script no cancela
 
     plan = construir_plan_de_render(
         escenas,
-        duraciones,
-        palabras_por_escena,
+        resultado_de_narracion.duraciones,
+        resultado_de_narracion.palabras_por_escena,
         imagenes=imagenes,
         fps=fps,
     )
-    narracion = armar_narracion(plan, audios, carpeta_de_estado)
+    narracion = armar_narracion(
+        plan,
+        resultado_de_narracion.audios_por_grupo,
+        resultado_de_narracion.tamanos_de_grupo,
+        carpeta_de_estado,
+    )
 
     cronometro = Cronometro()
     original = render.renderizar_toma
