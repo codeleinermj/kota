@@ -1,5 +1,6 @@
 """Tests de `kota.estilos`: formato del preset, intérprete y catálogo doodle
-(change `estilos-como-presets`).
+(change `estilos-como-presets`, fusionado a un solo preset en
+`pulir-metodo-de-edicion`).
 
 Pocos tests a propósito (ver el pedido del change): los que anclan el
 contrato real —el catálogo tiene lo que dice tener, un preset "vacío" no
@@ -12,7 +13,6 @@ from __future__ import annotations
 import pytest
 
 from kota.core.errores import ErrorDeUsuario
-from kota.core.esquema import Escena
 from kota.core.render import (
     MODO_POP_Y_ZOOM,
     MODO_ZOOM_SUAVE,
@@ -25,16 +25,8 @@ from kota.core.subtitulos_ass import (
     FUENTE_MANUSCRITA,
     FUENTE_POR_DEFECTO,
 )
-from kota.estilos.catalogo import (
-    ID_DOODLE_AMARILLO,
-    ID_STICKMAN_DOODLE,
-    listar_presets,
-    obtener_preset,
-)
-from kota.estilos.interprete import (
-    aplicar_preset_a_ajustes_de_render,
-    texto_del_pedido_con_preset,
-)
+from kota.estilos.catalogo import ID_DOODLE, listar_presets, obtener_preset
+from kota.estilos.interprete import aplicar_preset_a_ajustes_de_render
 from kota.estilos.preset import (
     ConfiguracionDeMovimiento,
     ConfiguracionDeSonido,
@@ -46,46 +38,42 @@ from kota.estilos.preset import (
 # --- Catálogo -----------------------------------------------------------------
 
 
-def test_el_catalogo_tiene_exactamente_los_dos_presets_esperados() -> None:
+def test_el_catalogo_tiene_exactamente_un_preset_doodle() -> None:
     ids = {preset.id for preset in listar_presets()}
 
-    assert ids == {ID_STICKMAN_DOODLE, ID_DOODLE_AMARILLO}
+    assert ids == {ID_DOODLE}
 
 
-def test_stickman_doodle_tiene_estilo_de_imagen_y_ritmo_de_3_segundos() -> None:
-    preset = obtener_preset(ID_STICKMAN_DOODLE)
+def test_el_preset_doodle_tiene_pop_y_zoom_con_todo_activado() -> None:
+    """Change `doodle-movimiento`: el preset del catálogo usa el modo nuevo."""
+    preset = obtener_preset(ID_DOODLE)
 
-    assert preset.estilo_de_imagen.strip() != ""
-    assert "stick figure" in preset.estilo_de_imagen
-    assert preset.segundos_por_imagen == 3.0
-
-
-def test_doodle_amarillo_tiene_estilo_de_imagen_y_ritmo_en_3_5() -> None:
-    preset = obtener_preset(ID_DOODLE_AMARILLO)
-
-    assert preset.estilo_de_imagen.strip() != ""
-    assert "mustard-yellow" in preset.estilo_de_imagen
-    assert 3.0 <= preset.segundos_por_imagen <= 5.0
+    assert preset.movimiento is not None
+    assert preset.movimiento.modo == MODO_POP_Y_ZOOM
+    assert preset.movimiento.pop_activado is True
+    assert preset.movimiento.cadencia_a_dos is True
+    assert preset.movimiento.sacudida_en_enfasis is True
 
 
-def test_los_dos_presets_doodle_tienen_pop_y_zoom_con_todo_activado() -> None:
-    """Change `doodle-movimiento`: los presets del catálogo usan el modo nuevo."""
-    for preset in listar_presets():
-        assert preset.movimiento is not None
-        assert preset.movimiento.modo == MODO_POP_Y_ZOOM
-        assert preset.movimiento.pop_activado is True
-        assert preset.movimiento.cadencia_a_dos is True
-        assert preset.movimiento.sacudida_en_enfasis is True
-
-
-def test_los_dos_presets_doodle_tienen_el_sfx_de_pop_apagado() -> None:
+def test_el_preset_doodle_tiene_el_sfx_de_pop_apagado() -> None:
     """Change `apagar-pop`: el usuario probó Kota y describió el SFX como un
     "pitido" molesto — se apaga, sin rediseño planificado (ver el docstring
     de `_SONIDOS_DOODLE` en `catalogo.py`). El pop visual (movimiento) sigue
-    activado, ver `test_los_dos_presets_doodle_tienen_pop_y_zoom_con_todo_activado`."""
-    for preset in listar_presets():
-        assert preset.sonidos is not None
-        assert preset.sonidos.pop_activado is False
+    activado, ver `test_el_preset_doodle_tiene_pop_y_zoom_con_todo_activado`."""
+    preset = obtener_preset(ID_DOODLE)
+
+    assert preset.sonidos is not None
+    assert preset.sonidos.pop_activado is False
+
+
+def test_el_preset_doodle_tiene_subtitulos_manuscritos_y_textura() -> None:
+    preset = obtener_preset(ID_DOODLE)
+
+    assert preset.subtitulos is not None
+    assert preset.subtitulos.fuente_manuscrita is True
+    assert preset.subtitulos.resaltar_palabra_clave is True
+    assert preset.textura is not None
+    assert preset.textura.activada is True
 
 
 def test_obtener_preset_inexistente_levanta_error_de_usuario() -> None:
@@ -102,8 +90,6 @@ def test_preset_serializa_y_deserializa_sin_perder_datos() -> None:
     original = Preset(
         id="prueba",
         nombre="De prueba",
-        estilo_de_imagen="flat cartoon",
-        segundos_por_imagen=2.5,
         movimiento=ConfiguracionDeMovimiento(modo=MODO_ZOOM_SUAVE, zoom_maximo=1.3),
         semilla_base=7,
     )
@@ -115,32 +101,14 @@ def test_preset_serializa_y_deserializa_sin_perder_datos() -> None:
 
 def test_preset_rechaza_un_campo_desconocido() -> None:
     with pytest.raises(Exception):  # noqa: B017 - ValidationError de pydantic
-        Preset(
-            id="x",
-            nombre="X",
-            estilo_de_imagen="flat cartoon",
-            segundos_por_imagen=3.0,
-            campo_que_no_existe="sorpresa",
-        )
+        Preset(id="x", nombre="X", campo_que_no_existe="sorpresa")
 
 
 def test_preset_con_id_vacio_levanta_error_de_usuario() -> None:
     with pytest.raises(ErrorDeUsuario) as excinfo:
-        Preset(id="  ", nombre="X", estilo_de_imagen="flat cartoon", segundos_por_imagen=3.0)
+        Preset(id="  ", nombre="X")
 
     assert excinfo.value.codigo == "preset_campo_invalido"
-
-
-# --- Intérprete: pedido de prompts --------------------------------------------
-
-
-def test_texto_del_pedido_con_preset_usa_el_estilo_de_imagen_del_preset() -> None:
-    preset = obtener_preset(ID_STICKMAN_DOODLE)
-    escenas = [Escena(numero=1, texto="Una escena.")]
-
-    texto = texto_del_pedido_con_preset(escenas, preset)
-
-    assert preset.estilo_de_imagen in texto
 
 
 # --- Intérprete: ajustes de render --------------------------------------------
@@ -148,9 +116,7 @@ def test_texto_del_pedido_con_preset_usa_el_estilo_de_imagen_del_preset() -> Non
 
 def test_preset_sin_movimiento_reproduce_las_constantes_actuales_de_render() -> None:
     """El preset "no-op" (sin `movimiento`) no cambia el render de hoy."""
-    preset = Preset(
-        id="neutro", nombre="Neutro", estilo_de_imagen="flat cartoon", segundos_por_imagen=3.0
-    )
+    preset = Preset(id="neutro", nombre="Neutro")
 
     ajustes = aplicar_preset_a_ajustes_de_render(preset)
 
@@ -160,15 +126,12 @@ def test_preset_sin_movimiento_reproduce_las_constantes_actuales_de_render() -> 
     assert ajustes.movimiento.pop_activado is False
     assert ajustes.movimiento.cadencia_a_dos is False
     assert ajustes.movimiento.sacudida_en_enfasis is False
-    assert ajustes.segundos_por_imagen == 3.0
 
 
 def test_preset_con_movimiento_personalizado_sobreescribe_el_zoom() -> None:
     preset = Preset(
         id="zoom-fuerte",
         nombre="Zoom fuerte",
-        estilo_de_imagen="flat cartoon",
-        segundos_por_imagen=3.0,
         movimiento=ConfiguracionDeMovimiento(
             modo=MODO_ZOOM_SUAVE, zoom_maximo=1.3, incremento_por_cuadro=0.002
         ),
@@ -184,8 +147,6 @@ def test_preset_con_doodle_activado_pasa_los_tres_flags() -> None:
     preset = Preset(
         id="doodle",
         nombre="Doodle",
-        estilo_de_imagen="flat cartoon",
-        segundos_por_imagen=3.0,
         movimiento=ConfiguracionDeMovimiento(
             modo=MODO_POP_Y_ZOOM,
             pop_activado=True,
@@ -214,9 +175,7 @@ def test_configuracion_de_movimiento_con_modo_no_soportado_levanta_error_de_usua
 
 def test_preset_sin_subtitulos_ni_textura_reproduce_el_comportamiento_actual() -> None:
     """El preset "no-op" (sin `subtitulos` ni `textura`) no cambia el render de hoy."""
-    preset = Preset(
-        id="neutro", nombre="Neutro", estilo_de_imagen="flat cartoon", segundos_por_imagen=3.0
-    )
+    preset = Preset(id="neutro", nombre="Neutro")
 
     ajustes = aplicar_preset_a_ajustes_de_render(preset)
 
@@ -231,8 +190,6 @@ def test_preset_con_subtitulos_manuscritos_setea_fuente_carpeta_y_color_de_clave
     preset = Preset(
         id="doodle-subs",
         nombre="Doodle subs",
-        estilo_de_imagen="flat cartoon",
-        segundos_por_imagen=3.0,
         subtitulos=ConfiguracionDeSubtitulos(fuente_manuscrita=True, resaltar_palabra_clave=True),
         textura=ConfiguracionDeTextura(activada=True, intensidad_de_ruido=12),
     )
@@ -253,8 +210,6 @@ def test_preset_con_sonidos_pop_activado_pasa_el_flag_a_ajustes_de_sonido() -> N
     preset = Preset(
         id="doodle-sfx",
         nombre="Doodle SFX",
-        estilo_de_imagen="flat cartoon",
-        segundos_por_imagen=3.0,
         sonidos=ConfiguracionDeSonido(pop_activado=True),
     )
 

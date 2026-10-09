@@ -1,55 +1,53 @@
-"""Catálogo de presets: los dos primeros estilos doodle de Fase 3.
+"""Catálogo de presets: un único estilo de edición ("doodle").
 
-Qué presets trae este change (tabla de ``PLAN.md``, sección de referencias)
+Un solo preset, a propósito (change ``pulir-metodo-de-edicion``)
 --------------------------------------------------------------------------------
-``estilos-como-presets`` define la forma del preset y el intérprete; los
-presets concretos que incluye son los dos marcados "Alta prioridad" en
-``PLAN.md``:
+El catálogo tenía antes dos presets, ``stickman-doodle`` y ``doodle-amarillo``,
+que en los hechos **editaban exactamente igual**: compartían el mismo
+``movimiento`` (:data:`_MOVIMIENTO_DOODLE`), los mismos ``subtitulos``,
+``textura`` y ``sonidos`` — literalmente los mismos objetos de Python,
+repetidos dos veces en el ``dict``. Lo único que los distinguía
+(``estilo_de_imagen``, un texto de sugerencia para el pedido de prompts, y
+``segundos_por_imagen``) no llegaba a afectar ningún render real: ninguno de
+los dos campos lo usaba ni ``api/app.py`` ni ``api/trabajos.py`` ni
+``cli.py`` (ver el docstring de :mod:`kota.estilos.interprete`, sección
+"removidos"). Dos opciones en la UI que producen el mismo video es peor que
+una sola: el usuario elige entre dos nombres sin ninguna diferencia real que
+pueda notar.
 
-- ``stickman-doodle`` — "Stickman doodle sobre blanco", el primero (como el
-  reel de referencia). Ritmo ~3 s por imagen.
-- ``doodle-amarillo`` — "Doodle amarillo con mascota" (referencia: un canal de dibujo). ``PLAN.md`` da un rango de 3–5 s; se eligió **4** (el punto
-  medio) porque no hay todavía evidencia (un spike de Fase 3) que diga si
-  conviene más cerca de un extremo, y 4 no favorece ninguno de los dos sin
-  motivo.
+Se fusionan en uno: :data:`ID_DOODLE`. El plan es seguir afinando este único
+preset con el tiempo (más adelante, posiblemente transiciones horneadas,
+más variedad de SFX, etc. — ver ``PLAN.md``) en vez de mantener dos catálogos
+en paralelo que habría que actualizar los dos a la vez cada vez.
 
 Sonidos: apagado (change ``apagar-pop``, plan de pulido post primera prueba real)
 --------------------------------------------------------------------------------
-El SFX de "pop" sintético (change ``doodle-sonidos``) estuvo activado en los
-dos presets hasta que el usuario probó Kota de punta a punta por primera vez
-y lo describió como un "pitido" molesto — el tono ``sine`` puro no se sintió
-como un pop orgánico. Se apaga (``_SONIDOS_DOODLE`` vuelve al default
+El SFX de "pop" sintético (change ``doodle-sonidos``) estuvo activado hasta
+que el usuario probó Kota de punta a punta por primera vez y lo describió
+como un "pitido" molesto — el tono ``sine`` puro no se sintió como un pop
+orgánico. Se apaga (``_SONIDOS_DOODLE`` vuelve al default
 ``pop_activado=False``) y **no queda planificado un rediseño**: se retoma
 solo si el usuario lo pide explícitamente más adelante. El mecanismo de
 mezcla de :mod:`kota.core.sonidos`/``render.mezclar_audio`` no se toca —
-sigue andando y probado, simplemente no se usa desde ningún preset hoy. El
-pop **visual** (``_MOVIMIENTO_DOODLE.pop_activado``, la entrada con rebote)
-es un efecto distinto y no tuvo ninguna queja — sigue activado.
+sigue andando y probado, simplemente no se usa desde el preset hoy. El pop
+**visual** (``_MOVIMIENTO_DOODLE.pop_activado``, la entrada con rebote) es un
+efecto distinto y no tuvo ninguna queja — sigue activado.
 
-Movimiento: los dos presets usan ``pop_y_zoom`` con todo activado (change
-``doodle-movimiento``)
+Movimiento: ``pop_y_zoom`` con todo activado (change ``doodle-movimiento``)
 --------------------------------------------------------------------------------
 Los tres efectos de ``doodle-movimiento`` (pop con rebote, cadencia a dos,
 sacudida en énfasis) son "el look doodle hecho a mano" que describe
-``PLAN.md``, y estos dos son justo los presets doodle del catálogo — no tiene
-sentido que un preset doodle se quede en el "zoom suave" liso. Los dos activan
+``PLAN.md``. El preset activa
 :attr:`~kota.estilos.preset.ConfiguracionDeMovimiento.pop_activado`,
 :attr:`~kota.estilos.preset.ConfiguracionDeMovimiento.cadencia_a_dos` y
 :attr:`~kota.estilos.preset.ConfiguracionDeMovimiento.sacudida_en_enfasis` sin
 overridear ``zoom_maximo``/``incremento_por_cuadro`` (quedan en las constantes
-de :mod:`kota.core.render`): no hay todavía evidencia de que estos dos estilos
-necesiten un ritmo de zoom distinto entre sí.
+de :mod:`kota.core.render`).
 
-El texto de ``estilo_de_imagen`` de ambos se portó tal cual del boceto
-(``videofacil/motor/estilos.py``, ``ESTILOS["stickman_doodle"]`` y
-``ESTILOS["doodle_amarillo"]``): es texto ya afinado a mano contra un
-generador de imágenes real, y reescribirlo "prolijo" arriesgaría perder el
-matiz que lo hace funcionar. Los otros cuatro estilos del boceto
-(``minimal_gris``, ``stickman_pintado``, ``webcomic``, ``cartoon_fotos``) y el
-modo ``libre`` no se portan en este change: ``PLAN.md`` solo marca los dos de
-arriba como prioridad alta para Fase 3; agregar el resto es barato después
-—una entrada más en :data:`_PRESETS`— y agregarlos ahora sin necesidad
-infla el change sin validar nada nuevo del formato.
+Ojo: esto es un modo **distinto** del "zoom suave que alterna dirección"
+(``zoom-alternado-y-continuo``) que ya se usa sin ningún preset elegido —
+"edición por defecto" y "Doodle" se ven distinto a propósito, para poder
+compararlos con el mismo video y decidir cuál conviene pulir.
 
 Por qué un ``dict`` de módulo y no, por ejemplo, leer de un directorio de
 archivos
@@ -84,8 +82,7 @@ from kota.estilos.preset import (
     Preset,
 )
 
-ID_STICKMAN_DOODLE = "stickman-doodle"
-ID_DOODLE_AMARILLO = "doodle-amarillo"
+ID_DOODLE = "doodle"
 
 _MOVIMIENTO_DOODLE = ConfiguracionDeMovimiento(
     modo=MODO_POP_Y_ZOOM,
@@ -93,56 +90,32 @@ _MOVIMIENTO_DOODLE = ConfiguracionDeMovimiento(
     cadencia_a_dos=True,
     sacudida_en_enfasis=True,
 )
-"""Movimiento de los dos presets doodle (ver "Movimiento..." en el docstring
-del módulo): los tres efectos de ``doodle-movimiento`` activados, sin
-overrides de ritmo de zoom."""
+"""Movimiento del preset doodle (ver "Movimiento..." en el docstring del
+módulo): los tres efectos de ``doodle-movimiento`` activados, sin overrides
+de ritmo de zoom."""
 
 _SUBTITULOS_DOODLE = ConfiguracionDeSubtitulos(
     fuente_manuscrita=True,
     resaltar_palabra_clave=True,
 )
-"""Subtítulos de los dos presets doodle (change ``doodle-textura-y-subtitulos``):
+"""Subtítulos del preset doodle (change ``doodle-textura-y-subtitulos``):
 fuente manuscrita vendorizada + palabra clave en rojo — el patrón de
-``PLAN.md`` ("el rojo es el color de alarma en 4 de 5 referencias"), y el
-estilo manuscrito que describen las dos referencias doodle del catálogo."""
+``PLAN.md`` ("el rojo es el color de alarma en 4 de 5 referencias")."""
 
 _TEXTURA_DOODLE = ConfiguracionDeTextura(activada=True)
-"""Textura de los dos presets doodle: activada con la intensidad por defecto
+"""Textura del preset doodle: activada con la intensidad por defecto
 (:data:`~kota.core.render.NOISE_ALLS_POR_DEFECTO`, ya elegida como "sutil,
-legible" — ver su docstring). Ninguno de los dos presets pide un valor
-distinto: no hay todavía evidencia de que necesiten intensidades diferentes
-entre sí."""
+legible" — ver su docstring)."""
 
 _SONIDOS_DOODLE = ConfiguracionDeSonido(pop_activado=False)
-"""Sonidos de los dos presets doodle: apagado (change ``apagar-pop`` — ver
-"Sonidos: apagado" en el docstring del módulo). El pop visual sigue activo
-en ``_MOVIMIENTO_DOODLE``; solo se apagó el sonido."""
+"""Sonidos del preset doodle: apagado (change ``apagar-pop`` — ver "Sonidos:
+apagado" en el docstring del módulo). El pop visual sigue activo en
+``_MOVIMIENTO_DOODLE``; solo se apagó el sonido."""
 
 _PRESETS: dict[str, Preset] = {
-    ID_STICKMAN_DOODLE: Preset(
-        id=ID_STICKMAN_DOODLE,
-        nombre="Stickman doodle sobre blanco",
-        estilo_de_imagen=(
-            "simple hand-drawn doodle illustration, a cute stick figure character with a big "
-            "round white head, dot eyes and thin black line limbs, flat pastel colors, clean "
-            "plain white background, educational explainer style"
-        ),
-        segundos_por_imagen=3.0,
-        movimiento=_MOVIMIENTO_DOODLE,
-        subtitulos=_SUBTITULOS_DOODLE,
-        textura=_TEXTURA_DOODLE,
-        sonidos=_SONIDOS_DOODLE,
-    ),
-    ID_DOODLE_AMARILLO: Preset(
-        id=ID_DOODLE_AMARILLO,
-        nombre="Doodle amarillo con mascota",
-        estilo_de_imagen=(
-            "hand-drawn doodle illustration, thin black ink outlines, flat muted colors, plain "
-            "mustard-yellow background, lots of empty space, a cute kid mascot with curly "
-            "orange hair and freckles on the left side, small hand-lettered uppercase labels "
-            "in Spanish"
-        ),
-        segundos_por_imagen=4.0,
+    ID_DOODLE: Preset(
+        id=ID_DOODLE,
+        nombre="Doodle",
         movimiento=_MOVIMIENTO_DOODLE,
         subtitulos=_SUBTITULOS_DOODLE,
         textura=_TEXTURA_DOODLE,

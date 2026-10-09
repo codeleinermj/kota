@@ -1,17 +1,30 @@
 """Intérprete de presets: :class:`~kota.estilos.preset.Preset` -> parámetros
-concretos que ya consumen :mod:`kota.core.render` y :mod:`kota.core.pedido`.
+concretos que ya consume :mod:`kota.core.render`.
 
 Qué hace y qué no hace este módulo
 --------------------------------------------------------------------------------
 "El motor es un intérprete de presets" (``PLAN.md``, 2.A). Acá vive esa
 lectura: dado un :class:`Preset`, produce los valores concretos —movimiento
-(zoom/pop/cadencia/sacudida), ritmo, subtítulos, textura y, desde
-``doodle-sonidos``, el SFX de pop— sin que :mod:`kota.core.render` ni
-:mod:`kota.core.guion` tengan que saber qué es un preset. No interpreta
-``transiciones`` ni ``boil`` todavía porque esos campos son placeholders sin
-efecto (ver el docstring de :mod:`kota.estilos.preset`): agregar su
-interpretación es una función más acá cuando el change correspondiente los
-implemente, no un rediseño de esta.
+(zoom/pop/cadencia/sacudida), subtítulos, textura y, desde
+``doodle-sonidos``, el SFX de pop— sin que :mod:`kota.core.render` tenga que
+saber qué es un preset. No interpreta ``transiciones`` ni ``boil`` todavía
+porque esos campos son placeholders sin efecto (ver el docstring de
+:mod:`kota.estilos.preset`): agregar su interpretación es una función más
+acá cuando el change correspondiente los implemente, no un rediseño de esta.
+
+``estilo_de_imagen``/``segundos_por_imagen`` (removidos, change
+``pulir-metodo-de-edicion``)
+--------------------------------------------------------------------------------
+``Preset`` tenía estos dos campos y este módulo los traducía a
+``AjustesDeRender.segundos_por_imagen`` y a :func:`texto_del_pedido_con_preset`
+(también removida), pero **ningún llamador real los usaba**: ni
+``api/app.py`` (el pedido de prompts siempre usa
+:data:`~kota.core.pedido.ESTILO_POR_DEFECTO`, nunca el del preset elegido) ni
+``api/trabajos.py`` (solo lee ``.movimiento``/``.subtitulos``/``.textura``/
+``.sonido`` del resultado, nunca ``.segundos_por_imagen``) ni ``cli.py``
+(nunca aceptó ``--preset``). Era una rama completa de código probada por sus
+propios tests pero inalcanzable desde la aplicación real — se sacó en vez de
+seguir cargándola.
 
 Sonidos (change ``doodle-sonidos``)
 --------------------------------------------------------------------------------
@@ -76,11 +89,8 @@ verificar en el punto de uso.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 
-from kota.core.esquema import Escena
-from kota.core.pedido import FORMATO_POR_DEFECTO, texto_del_pedido
 from kota.core.render import (
     ZOOM_INCREMENTO_POR_CUADRO,
     ZOOM_MAXIMO,
@@ -106,10 +116,9 @@ from kota.estilos.preset import (
 @dataclass(frozen=True)
 class AjustesDeRender:
     """Parámetros concretos de un preset, listos para pasarle a
-    ``guion.py``/``render.py`` (ver el docstring del módulo).
+    ``render.py`` (ver el docstring del módulo).
 
     Atributos:
-        segundos_por_imagen: Ver :attr:`Preset.segundos_por_imagen`.
         movimiento: Listo para pasarle a
             :func:`kota.core.render.renderizar` como
             ``ajustes_de_movimiento``.
@@ -121,7 +130,6 @@ class AjustesDeRender:
             ``doodle-sonidos``).
     """
 
-    segundos_por_imagen: float
     movimiento: AjustesDeMovimiento
     subtitulos: AjustesDeSubtitulos
     textura: AjustesDeTextura
@@ -166,7 +174,6 @@ def aplicar_preset_a_ajustes_de_render(preset: Preset) -> AjustesDeRender:
         )
 
     return AjustesDeRender(
-        segundos_por_imagen=preset.segundos_por_imagen,
         movimiento=movimiento,
         subtitulos=_ajustes_de_subtitulos(preset.subtitulos),
         textura=_ajustes_de_textura(preset.textura),
@@ -218,32 +225,3 @@ def _ajustes_de_sonido(config: ConfiguracionDeSonido | None) -> AjustesDeSonido:
     if config is None:
         return AjustesDeSonido()
     return AjustesDeSonido(pop_activado=config.pop_activado)
-
-
-def texto_del_pedido_con_preset(
-    escenas: Sequence[Escena], preset: Preset, *, formato: str = FORMATO_POR_DEFECTO
-) -> str:
-    """Arma el pedido de prompts usando ``preset.estilo_de_imagen`` en vez de
-    un estilo tipeado a mano.
-
-    Por qué esta función vive acá y no en :mod:`kota.core.pedido`
-    --------------------------------------------------------------------------------
-    ``tests/test_pedido.py`` fija por código las dependencias permitidas de
-    ``pedido.py`` (``esquema``, ``errores``, ``registro`` — ver también
-    ``tests/test_import_smoke.py::DEPENDENCIAS_PERMITIDAS``) precisamente para
-    que ese módulo no conozca ningún catálogo de estilos (Requisito 6 de
-    ``core-guion-y-escenas``: "el estilo entra por parámetro; el catálogo es
-    otro change"). Importar :class:`Preset` ahí invertiría la dirección de
-    dependencia que el resto del núcleo respeta (la flecha va de las capas de
-    arriba hacia ``core``, nunca al revés — mismo principio que ya aplica
-    ``kota.providers`` con ``kota.core``). Esta función no le agrega nada a
-    ``texto_del_pedido``: solo le pasa ``estilo=preset.estilo_de_imagen``, así
-    que vivir en ``kota.estilos`` (que sí puede importar ``kota.core``) le
-    alcanza sin tocar la firma ni los imports de ``pedido.py``.
-
-    El modo "estilo libre" (el usuario tipea el suyo) sigue disponible sin
-    cambios: es simplemente llamar a
-    :func:`kota.core.pedido.texto_del_pedido` directo con el ``estilo`` que
-    el usuario haya escrito, como ya hacían ``cli.py`` y ``api/app.py``.
-    """
-    return texto_del_pedido(escenas, estilo=preset.estilo_de_imagen, formato=formato)

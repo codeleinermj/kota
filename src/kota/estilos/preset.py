@@ -86,21 +86,13 @@ documentación). Un valor más alto no es un error de FFmpeg, pero sí algo que
 ``Preset`` puede rechazar de entrada: nadie quiere una textura que tape el
 video."""
 
-_MAXIMO_SEGUNDOS_POR_IMAGEN = 60.0
-"""Mismo tope que :data:`kota.core.esquema.Proyecto.segundos_por_imagen`: un
-preset no debería poder pedir un ritmo que ``Proyecto`` mismo rechazaría al
-guardar la división. No se importa la validación de ``esquema.py`` porque es
-una función privada de ese módulo (un preset no es un proyecto), pero el
-número es deliberadamente el mismo."""
-
 
 def _validar_texto_no_vacio(valor: object, *, campo: str) -> str:
     """Valida que ``valor`` sea un texto no vacío después de ``strip()``.
 
-    Compartida por ``id``, ``nombre`` y ``estilo_de_imagen``: los tres son
-    texto libre que, vacío, produciría un preset inservible (un id que no se
-    puede buscar, un nombre en blanco en la UI, un estilo de imagen que arma
-    un pedido sin instrucción de estilo).
+    Compartida por ``id`` y ``nombre``: los dos son texto libre que, vacío,
+    produciría un preset inservible (un id que no se puede buscar, un nombre
+    en blanco en la UI).
     """
     if not isinstance(valor, str) or not valor.strip():
         raise ErrorDeUsuario(
@@ -250,27 +242,17 @@ class ConfiguracionDeSonido(BaseModel):
 
 
 class Preset(BaseModel):
-    """Un estilo de edición declarativo: qué pedir y a qué ritmo, con
-    placeholders para los efectos que todavía no existen (ver el docstring
-    del módulo).
+    """Un estilo de edición declarativo: movimiento, subtítulos, textura y
+    sonido, con placeholders para los efectos que todavía no existen (ver el
+    docstring del módulo).
 
     Atributos:
-        id: Identificador estable (p. ej. ``"stickman-doodle"``), la clave
+        id: Identificador estable (p. ej. ``"doodle"``), la clave
             que usa el catálogo (:mod:`kota.estilos.catalogo`) y la que
-            guardaría un :class:`~kota.core.esquema.Proyecto` si este change
-            llegara a persistir "qué preset usa cada proyecto" (no lo hace
-            todavía: ver el docstring de :mod:`kota.estilos.catalogo`).
+            guarda :attr:`kota.core.esquema.Proyecto.preset_id` para el
+            proyecto que lo elige.
         nombre: Texto para mostrar en la UI (distinto de ``id``, que es
             estable y no se traduce).
-        estilo_de_imagen: El fragmento de estilo en inglés que
-            :func:`kota.core.pedido.texto_del_pedido` pega al final de cada
-            prompt (lo que antes tipeaba el usuario a mano). Reemplaza al
-            ``dict`` ``ESTILOS`` hardcodeado del boceto
-            (``videofacil/motor/estilos.py``): acá cada preset trae el suyo.
-        segundos_por_imagen: Ritmo por defecto de este estilo — reemplaza el
-            valor fijo que antes se pasaba a mano a
-            :func:`kota.core.guion.dividir_guion`. Rango ``(0, 60]``, igual
-            que :attr:`kota.core.esquema.Proyecto.segundos_por_imagen`.
         movimiento: :class:`ConfiguracionDeMovimiento` (change
             ``doodle-movimiento``) o ``None``. ``None`` usa el modo por
             defecto del motor (zoom suave con las constantes actuales de
@@ -308,8 +290,6 @@ class Preset(BaseModel):
 
     id: str
     nombre: str
-    estilo_de_imagen: str
-    segundos_por_imagen: float
     movimiento: ConfiguracionDeMovimiento | None = None
     subtitulos: ConfiguracionDeSubtitulos | None = None
     sonidos: ConfiguracionDeSonido | None = None
@@ -327,26 +307,3 @@ class Preset(BaseModel):
     @classmethod
     def _validar_campo_nombre(cls, valor: object) -> str:
         return _validar_texto_no_vacio(valor, campo="nombre")
-
-    @field_validator("estilo_de_imagen", mode="before")
-    @classmethod
-    def _validar_campo_estilo_de_imagen(cls, valor: object) -> str:
-        return _validar_texto_no_vacio(valor, campo="estilo_de_imagen")
-
-    @field_validator("segundos_por_imagen", mode="before")
-    @classmethod
-    def _validar_campo_segundos_por_imagen(cls, valor: object) -> float:
-        if isinstance(valor, bool) or not isinstance(valor, int | float):
-            raise ErrorDeUsuario(
-                "Los segundos por imagen del preset tienen que ser un número "
-                "mayor que 0 y hasta 60.",
-                codigo="preset_campo_invalido",
-            )
-        numero = float(valor)
-        if not 0 < numero <= _MAXIMO_SEGUNDOS_POR_IMAGEN:
-            raise ErrorDeUsuario(
-                "Los segundos por imagen del preset tienen que ser un número "
-                "mayor que 0 y hasta 60.",
-                codigo="preset_campo_invalido",
-            )
-        return numero
