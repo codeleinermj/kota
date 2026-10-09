@@ -12,6 +12,9 @@ import pytest
 from kota.core.esquema import Escena
 from kota.core.imagenes import (
     emparejar_por_numero,
+    es_imagen,
+    es_medio_visual,
+    es_video,
     listar_imagenes,
     numero_de_escena_en_nombre,
     orden_natural,
@@ -111,6 +114,35 @@ def test_doscientas_escenas_sin_la_imagen_150_solo_deja_esa_escena_sin_imagen() 
         assert numero_de_escena_en_nombre(archivo.name) == numero
 
 
+def test_es_video_reconoce_las_extensiones_de_video() -> None:
+    for nombre in ("001.mp4", "escena_2.mov", "3.webm", "004.m4v"):
+        assert es_video(nombre)
+        assert not es_imagen(nombre)
+        assert es_medio_visual(nombre)
+
+
+def test_es_video_no_confunde_una_imagen() -> None:
+    assert es_imagen("001.png")
+    assert not es_video("001.png")
+    assert es_medio_visual("001.png")
+
+
+def test_emparejamiento_acepta_una_mezcla_de_imagenes_y_video_por_numero() -> None:
+    """Change `mezclar-video-e-imagenes`: el emparejamiento no distingue —
+    una escena puede ilustrarse con una imagen fija o con un clip corto."""
+    escenas = _escenas(3)
+    archivos = [Path("001.png"), Path("002.mp4"), Path("003.webm")]
+
+    resultado = emparejar_por_numero(escenas, archivos)
+
+    assert resultado.por_escena == {
+        1: Path("001.png"),
+        2: Path("002.mp4"),
+        3: Path("003.webm"),
+    }
+    assert resultado.escenas_sin_imagen == []
+
+
 def test_imagenes_con_numeros_fuera_de_rango_van_a_sobrantes_sin_afectar_al_resto() -> None:
     escenas = _escenas(3)
     archivos = [Path("001.png"), Path("002.png"), Path("003.png"), Path("009.png"), Path("x.png")]
@@ -181,13 +213,25 @@ def test_faltantes_sobrantes_y_duplicadas_loguean_warning_sin_excepcion(
 
 
 def test_listar_imagenes_filtra_extensiones_y_ordena_naturalmente(tmp_path: Path) -> None:
-    for nombre in ["img (10).png", "img (2).png", "notas.txt", "Thumbs.db", "foto.JPG"]:
+    for nombre in [
+        "img (10).png",
+        "img (2).png",
+        "notas.txt",
+        "Thumbs.db",
+        "foto.JPG",
+        "clip (5).mp4",
+    ]:
         (tmp_path / nombre).write_bytes(b"")
     (tmp_path / "subcarpeta").mkdir()
 
     listado = listar_imagenes(tmp_path)
 
-    assert [ruta.name for ruta in listado] == ["foto.JPG", "img (2).png", "img (10).png"]
+    assert [ruta.name for ruta in listado] == [
+        "clip (5).mp4",
+        "foto.JPG",
+        "img (2).png",
+        "img (10).png",
+    ]
 
 
 def test_listar_imagenes_con_carpeta_inexistente_devuelve_lista_vacia(tmp_path: Path) -> None:

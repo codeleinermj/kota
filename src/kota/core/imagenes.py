@@ -59,6 +59,15 @@ EXTENSIONES_DE_IMAGEN = frozenset(
 otra extensión (``Thumbs.db``, ``notas.txt``) se filtra antes de emparejar y
 **no** se reporta como sobrante: no es un problema del usuario."""
 
+EXTENSIONES_DE_VIDEO = frozenset({".mp4", ".mov", ".webm", ".m4v"})
+"""Extensiones que se consideran un clip de video en vez de una imagen (change
+``mezclar-video-e-imagenes``): una escena puede ilustrarse con un clip corto
+en vez de una foto fija —típicamente generado a la misma duración que
+``segundos_por_imagen``—, sin que el emparejamiento por número le importe cuál
+de los dos es. Quién sí distingue entre uno y otro es
+:mod:`kota.core.render`, al decidir cómo tratar cada toma (loop de una imagen
+fija vs. reproducir el clip)."""
+
 _PARTES_CON_NUMEROS = re.compile(r"(\d+)")
 _SOLO_LETRAS = re.compile(r"[^a-z]")
 
@@ -118,15 +127,28 @@ def es_imagen(nombre: str) -> bool:
     return Path(nombre).suffix.lower() in EXTENSIONES_DE_IMAGEN
 
 
+def es_video(nombre: str) -> bool:
+    """``True`` si la extensión de ``nombre`` está en :data:`EXTENSIONES_DE_VIDEO`."""
+    return Path(nombre).suffix.lower() in EXTENSIONES_DE_VIDEO
+
+
+def es_medio_visual(nombre: str) -> bool:
+    """``True`` si ``nombre`` es una imagen o un clip de video: candidato válido
+    para ilustrar una escena. El emparejamiento por número (:func:`emparejar_por_numero`)
+    no distingue entre los dos; :mod:`kota.core.render` sí, al renderizar la toma."""
+    return es_imagen(nombre) or es_video(nombre)
+
+
 def numero_de_escena_en_nombre(nombre: str) -> int | None:
     """Número de escena que declara el nombre de archivo, o ``None``.
 
     Pura: no toca el sistema de archivos (``nombre`` puede ser un nombre
-    inventado). Devuelve ``None`` si la extensión no es de imagen, si no hay
-    dígitos, o si el número leído es 0 (la numeración de escenas arranca en 1,
-    así que un ``000.png`` no corresponde a ninguna escena).
+    inventado). Devuelve ``None`` si la extensión no es de imagen ni de video
+    (:func:`es_medio_visual`), si no hay dígitos, o si el número leído es 0
+    (la numeración de escenas arranca en 1, así que un ``000.png`` no
+    corresponde a ninguna escena).
     """
-    if not es_imagen(nombre):
+    if not es_medio_visual(nombre):
         return None
 
     base = Path(nombre).stem.strip()
@@ -179,7 +201,7 @@ def emparejar_por_numero(escenas: Sequence[Escena], archivos: Iterable[Path]) ->
     el mismo en corridas sucesivas.
     """
     candidatos = sorted(
-        (archivo for archivo in archivos if es_imagen(archivo.name)),
+        (archivo for archivo in archivos if es_medio_visual(archivo.name)),
         key=lambda archivo: orden_natural(archivo.name),
     )
     numeros_de_escena = {escena.numero for escena in escenas}
@@ -233,7 +255,7 @@ def _avisar_de_los_problemas(emparejamiento: Emparejamiento) -> None:
 
 
 def listar_imagenes(carpeta: Path) -> list[Path]:
-    """Lista las imágenes de ``carpeta``, en orden natural.
+    """Lista las imágenes y clips de video de ``carpeta``, en orden natural.
 
     Es la **única** función de este módulo que toca el sistema de archivos, y
     está separada del emparejamiento justamente para que el emparejamiento se
@@ -244,7 +266,9 @@ def listar_imagenes(carpeta: Path) -> list[Path]:
     if not carpeta.is_dir():
         return []
     archivos = [
-        archivo for archivo in carpeta.iterdir() if archivo.is_file() and es_imagen(archivo.name)
+        archivo
+        for archivo in carpeta.iterdir()
+        if archivo.is_file() and es_medio_visual(archivo.name)
     ]
     return sorted(archivos, key=lambda archivo: orden_natural(archivo.name))
 
