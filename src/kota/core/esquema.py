@@ -72,7 +72,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SEGUNDOS_POR_IMAGEN_POR_DEFECTO = 3.0
 """Segundos de narración que cubre cada imagen (y por lo tanto cada escena).
@@ -193,6 +193,14 @@ class Escena(BaseModel):
     numero: int
     texto: str
     capitulo: str | None = None
+    grupo_de_sintesis: int | None = None
+    """Id del bloque de párrafo que agrupa esta escena con sus vecinas
+    (change ``narracion-fluida-por-parrafo``). Escenas consecutivas con el
+    mismo id se narran de un tirón, en una sola pasada, en vez de una por
+    una. ``None`` es "sin agrupar": cada escena se narra por separado, el
+    comportamiento de siempre — es el valor de cualquier escena migrada
+    desde una versión anterior de Kota, o construida a mano sin pasar por
+    la división del guion."""
 
     @field_validator("numero", mode="before")
     @classmethod
@@ -206,8 +214,9 @@ class Escena(BaseModel):
 
 
 class Proyecto(BaseModel):
-    """Esquema v4 del proyecto: el esqueleto de v1 más guion/escenas (v2),
-    preset de edición (v3) y voz de la narración (v4).
+    """Esquema v5 del proyecto: el esqueleto de v1 más guion/escenas (v2),
+    preset de edición (v3), voz de la narración (v4) y agrupación de
+    escenas para narración continua (v5).
 
     Cada versión no asume que es la forma final — asume que hay migración.
     Los campos de v1 (``schema_version``, ``id``, ``nombre``, ``creado``) no
@@ -388,4 +397,23 @@ def _migrar_v3_a_v4(datos: dict) -> dict:
     migrado = dict(datos)
     migrado["schema_version"] = 4
     migrado["voz_id"] = None
+    return migrado
+
+
+@registrar_migracion(desde=4)
+def _migrar_v4_a_v5(datos: dict) -> dict:
+    """Migra un proyecto v4 a v5: agrega ``grupo_de_sintesis=None`` a cada escena
+    (change ``narracion-fluida-por-parrafo``).
+
+    ``None`` reproduce exactamente el render que ya tenía cualquier proyecto
+    v4 (una narración por escena): la agrupación por párrafo solo existe
+    para guiones divididos con la versión nueva de la división, y esa
+    información no se puede reconstruir retroactivamente de un guion que ya
+    estaba dividido.
+    """
+    migrado = dict(datos)
+    migrado["schema_version"] = 5
+    migrado["escenas"] = [
+        {**escena, "grupo_de_sintesis": None} for escena in migrado.get("escenas", [])
+    ]
     return migrado

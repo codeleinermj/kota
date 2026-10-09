@@ -72,6 +72,23 @@ def test_las_tomas_son_contiguas_y_la_ultima_no_lleva_pausa() -> None:
     assert tomas[-1].fin == pytest.approx(esperada)
 
 
+def test_escenas_del_mismo_grupo_de_sintesis_no_llevan_pausa_entre_si() -> None:
+    """Dos escenas consecutivas que comparten `grupo_de_sintesis` ya vienen de
+    un único audio continuo (`kota.narracion.sintetizar_narracion`): no hay
+    silencio real que insertar entre ellas. La tercera, de otro grupo, sigue
+    llevando la pausa de siempre."""
+    escenas = [
+        Escena(numero=1, texto="Primera escena del grupo.", grupo_de_sintesis=0),
+        Escena(numero=2, texto="Segunda escena del mismo grupo.", grupo_de_sintesis=0),
+        Escena(numero=3, texto="Escena de otro grupo.", grupo_de_sintesis=1),
+    ]
+
+    tomas = construir_plan_de_tomas(escenas, [1.0, 1.0, 1.0], imagenes=_imagenes(3))
+
+    assert tomas[1].inicio == pytest.approx(1.0)  # sin pausa tras la escena 1
+    assert tomas[2].inicio == pytest.approx(2.0 + PAUSA_ENTRE_ESCENAS_POR_DEFECTO)
+
+
 def test_no_hay_desfase_acumulado_con_duraciones_que_no_caen_en_un_cuadro() -> None:
     """El test más importante del change: 200 escenas, cero cuadros de desfase.
 

@@ -343,32 +343,56 @@ def _agrupar(piezas: list[str], objetivo: int) -> list[str]:
     return escenas
 
 
-def _absorber_huerfanas(textos: list[str], objetivo: int) -> list[str]:
+def _absorber_huerfanas(
+    textos: list[str], grupos: list[int], objetivo: int
+) -> tuple[list[str], list[int]]:
     """Pega a la escena anterior las escenas demasiado cortas.
 
     Se aplica **dentro del segmento**, así que nunca cruza un límite de
     capítulo: una cola corta al final de un capítulo no se pega al comienzo
     del siguiente (D3).
+
+    ``grupos`` viaja en paralelo a ``textos`` (un id de párrafo de origen por
+    texto, ver :func:`_textos_y_grupos_del_segmento`). Cuando una escena
+    huérfana se pega a la anterior, su grupo se descarta: la escena
+    fusionada conserva el grupo de la escena anterior, porque a partir de la
+    fusión son un solo bloque de narración (una sola `Escena`, con su propio
+    audio íntegro) — no dos bloques que haya que sintetizar por separado.
     """
     minimo = max(MINIMO_PALABRAS_HUERFANA, objetivo * FACTOR_ESCENA_HUERFANA)
     unidas: list[str] = []
-    for texto in textos:
+    grupos_unidos: list[int] = []
+    for texto, grupo in zip(textos, grupos, strict=True):
         if unidas and len(texto.split()) < minimo:
             unidas[-1] += " " + texto
         else:
             unidas.append(texto)
-    return unidas
+            grupos_unidos.append(grupo)
+    return unidas, grupos_unidos
 
 
-def _textos_del_segmento(parrafos: list[str], objetivo: int) -> list[str]:
-    """Divide los párrafos de un segmento en textos de escena (modo ``auto``)."""
+def _textos_y_grupos_del_segmento(
+    parrafos: list[str], objetivo: int, primer_grupo: int
+) -> tuple[list[str], list[int], int]:
+    """Divide los párrafos de un segmento en textos de escena (modo ``auto``).
+
+    Devuelve, además de los textos, el id de grupo de párrafo de origen de
+    cada uno (ver :attr:`~kota.core.esquema.Escena.grupo_de_sintesis`) y el
+    próximo id libre, para que el llamador siga numerando entre segmentos.
+    """
     textos: list[str] = []
+    grupos: list[int] = []
+    grupo_actual = primer_grupo
     for parrafo in parrafos:
         piezas = [
             pieza for oracion in _oraciones(parrafo) for pieza in _partir_larga(oracion, objetivo)
         ]
-        textos += _agrupar(piezas, objetivo)
-    return _absorber_huerfanas(textos, objetivo)
+        nuevos = _agrupar(piezas, objetivo)
+        textos += nuevos
+        grupos += [grupo_actual] * len(nuevos)
+        grupo_actual += 1
+    textos, grupos = _absorber_huerfanas(textos, grupos, objetivo)
+    return textos, grupos, grupo_actual
 
 
 # --- API pública -------------------------------------------------------------
@@ -409,6 +433,7 @@ def dividir_guion(
 
     escenas: list[Escena] = []
     titulo_pendiente: str | None = None
+    siguiente_grupo = 0
 
     for titulo, lineas in _segmentar_por_titulo(normalizado):
         if titulo:
@@ -421,16 +446,24 @@ def dividir_guion(
             titulo_pendiente = titulo
 
         parrafos = _parrafos(lineas, separar_por_linea_en_blanco=separar_por_linea_en_blanco)
-        textos = parrafos if modo == MODO_PARRAFOS else _textos_del_segmento(parrafos, objetivo)
+        if modo == MODO_PARRAFOS:
+            textos = parrafos
+            grupos = list(range(siguiente_grupo, siguiente_grupo + len(textos)))
+            siguiente_grupo += len(textos)
+        else:
+            textos, grupos, siguiente_grupo = _textos_y_grupos_del_segmento(
+                parrafos, objetivo, siguiente_grupo
+            )
         if not textos:
             continue
 
-        for posicion, texto_de_escena in enumerate(textos):
+        for posicion, (texto_de_escena, grupo) in enumerate(zip(textos, grupos, strict=True)):
             escenas.append(
                 Escena(
                     numero=len(escenas) + 1,
                     texto=texto_de_escena,
                     capitulo=titulo_pendiente if posicion == 0 else None,
+                    grupo_de_sintesis=grupo,
                 )
             )
         titulo_pendiente = None

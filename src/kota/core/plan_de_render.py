@@ -378,6 +378,10 @@ def construir_plan_de_tomas(
             no estén en el mapa quedan con ``imagen=None``.
         pausa: Silencio agregado después de cada escena **menos la última**. La
             última no lleva pausa: sería silencio colgando al final del video.
+            Tampoco se agrega entre dos escenas consecutivas que comparten
+            ``grupo_de_sintesis`` (change ``narracion-fluida-por-parrafo``):
+            esas escenas ya vienen de un único audio continuo, así que no hay
+            silencio real que insertar entre ellas.
         fps: Cuadros por segundo.
 
     Returns:
@@ -410,7 +414,13 @@ def construir_plan_de_tomas(
                 codigo="parametro_de_render_invalido",
             )
 
-        fin = inicio + duracion + (pausa if indice < ultima else 0.0)
+        mismo_grupo_que_siguiente = (
+            indice < ultima
+            and escena.grupo_de_sintesis is not None
+            and escenas[indice + 1].grupo_de_sintesis == escena.grupo_de_sintesis
+        )
+        pausa_aplicada = 0.0 if mismo_grupo_que_siguiente else (pausa if indice < ultima else 0.0)
+        fin = inicio + duracion + pausa_aplicada
         cuadro_inicial = round(inicio * fps)
         cuadros = round(fin * fps) - cuadro_inicial
         if cuadros < 1:

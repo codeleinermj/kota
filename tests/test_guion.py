@@ -123,6 +123,51 @@ def test_oraciones_cortas_seguidas_dan_una_escena_por_oracion() -> None:
     ]
 
 
+# --- grupo_de_sintesis (change `narracion-fluida-por-parrafo`) --------------
+
+
+def test_escenas_del_mismo_parrafo_comparten_grupo_de_sintesis() -> None:
+    """Tres oraciones de un mismo párrafo (sin línea en blanco entre ellas)
+    se sintetizan como un solo bloque continuo: comparten `grupo_de_sintesis`,
+    aunque la heurística las haya dividido en tres escenas."""
+    texto = (
+        "Argentina vivió una crisis económica muy fuerte. "
+        "El desempleo aumentó de forma alarmante. "
+        "La gente perdió gran parte de sus ahorros."
+    )
+
+    escenas = dividir_guion(texto, segundos_por_imagen=6.5)
+
+    assert len(escenas) == 3
+    assert len({escena.grupo_de_sintesis for escena in escenas}) == 1
+    assert escenas[0].grupo_de_sintesis is not None
+
+
+def test_escenas_de_parrafos_distintos_tienen_grupos_de_sintesis_distintos() -> None:
+    texto = "Primer parrafo con algo de texto.\n\nSegundo parrafo con otra idea distinta."
+
+    escenas = dividir_guion(texto, segundos_por_imagen=6.5)
+
+    assert len(escenas) == 2
+    assert escenas[0].grupo_de_sintesis != escenas[1].grupo_de_sintesis
+
+
+def test_titulo_en_el_medio_corta_tambien_el_grupo_de_sintesis() -> None:
+    texto = "Antes del titulo.\n# Medio\nDespues del titulo."
+
+    escenas = dividir_guion(texto)
+
+    assert escenas[0].grupo_de_sintesis != escenas[1].grupo_de_sintesis
+
+
+def test_modo_parrafos_da_un_grupo_de_sintesis_por_escena() -> None:
+    texto = "Primer parrafo.\n\nSegundo parrafo distinto."
+
+    escenas = dividir_guion(texto, modo=MODO_PARRAFOS)
+
+    assert [escena.grupo_de_sintesis for escena in escenas] == [0, 1]
+
+
 def test_limpieza_quita_negrita_subrayado_indicaciones_vineta_y_prefijo() -> None:
     texto = "- Escena 3: Hola **mundo** __otra vez__ [música épica] esto es."
 

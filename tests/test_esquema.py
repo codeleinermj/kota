@@ -296,16 +296,16 @@ def test_proyecto_solo_con_campos_de_v1_obtiene_los_defaults_de_v2() -> None:
 # --- v2: migración 1 -> 2 ----------------------------------------------------
 
 
-def test_schema_version_es_4() -> None:
-    assert SCHEMA_VERSION == 4
+def test_schema_version_es_5() -> None:
+    assert SCHEMA_VERSION == 5
 
 
 def test_migracion_1_a_2_esta_registrada_en_el_registro_global() -> None:
     assert 1 in esquema._MIGRACIONES
 
 
-def test_migrar_fixture_v1_da_v4_con_todos_los_defaults(proyecto_v1_datos: dict) -> None:
-    """`migrar()` sin `version_objetivo` encadena 1->2->3->4: el fixture v1 termina en v4."""
+def test_migrar_fixture_v1_da_v5_con_todos_los_defaults(proyecto_v1_datos: dict) -> None:
+    """`migrar()` sin `version_objetivo` encadena 1->2->3->4->5: el fixture v1 termina en v5."""
     migrado = migrar(proyecto_v1_datos)
 
     assert migrado["schema_version"] == SCHEMA_VERSION
@@ -368,9 +368,9 @@ def test_migrar_v2_a_v3_agrega_preset_id_none() -> None:
 
 
 def test_proyecto_con_preset_id_valido_se_construye() -> None:
-    proyecto = _proyecto(preset_id="stickman-doodle")
+    proyecto = _proyecto(preset_id="doodle")
 
-    assert proyecto.preset_id == "stickman-doodle"
+    assert proyecto.preset_id == "doodle"
 
 
 # --- v4: migración 3 -> 4 (change `proyecto-voz-id-v4`) -----------------------
@@ -397,7 +397,7 @@ def test_migrar_v3_a_v4_agrega_voz_id_none() -> None:
         "preset_id": None,
     }
 
-    migrado = migrar(datos_v3)
+    migrado = migrar(datos_v3, version_objetivo=4)
 
     assert migrado["schema_version"] == 4
     assert migrado["voz_id"] is None
@@ -409,3 +409,46 @@ def test_proyecto_con_voz_id_valido_se_construye() -> None:
     proyecto = _proyecto(voz_id="es-MX-DaliaNeural")
 
     assert proyecto.voz_id == "es-MX-DaliaNeural"
+
+
+# --- v5: migración 4 -> 5 (change `narracion-fluida-por-parrafo`) ------------
+
+
+def test_migracion_4_a_5_esta_registrada_en_el_registro_global() -> None:
+    assert 4 in esquema._MIGRACIONES
+
+
+def test_migrar_v4_a_v5_agrega_grupo_de_sintesis_none_a_las_escenas() -> None:
+    """Un proyecto v4 (sin `grupo_de_sintesis` en sus escenas) migra con
+    `grupo_de_sintesis=None` en cada una: sin agrupar, exactamente el
+    comportamiento de antes de `narracion-fluida-por-parrafo` (una síntesis
+    de voz por escena)."""
+    datos_v4 = {
+        "schema_version": 4,
+        "id": "a1b2c3d4",
+        "nombre": "Proyecto viejo de la v4",
+        "creado": "2026-03-01T14:22:05.123000Z",
+        "guion": "Una escena sola.",
+        "segundos_por_imagen": SEGUNDOS_POR_IMAGEN_POR_DEFECTO,
+        "escenas": [{"numero": 1, "texto": "Una escena sola.", "capitulo": None}],
+        "pedido_generado_en": None,
+        "preset_id": None,
+        "voz_id": None,
+    }
+
+    migrado = migrar(datos_v4)
+
+    assert migrado["schema_version"] == 5
+    assert migrado["escenas"] == [
+        {"numero": 1, "texto": "Una escena sola.", "capitulo": None, "grupo_de_sintesis": None}
+    ]
+    proyecto = Proyecto(**migrado)
+    assert proyecto.escenas[0].grupo_de_sintesis is None
+
+
+def test_proyecto_con_escena_con_grupo_de_sintesis_valido_se_construye() -> None:
+    proyecto = _proyecto(
+        escenas=[Escena(numero=1, texto="Una escena.", grupo_de_sintesis=0)],
+    )
+
+    assert proyecto.escenas[0].grupo_de_sintesis == 0
