@@ -160,9 +160,17 @@ def aplicar_division(
 
 
 def generar_pedido(
-    proyecto: Proyecto, *, estilo: str, formato: str = FORMATO_POR_DEFECTO
+    proyecto: Proyecto,
+    *,
+    estilo: str,
+    formato: str = FORMATO_POR_DEFECTO,
+    cantidad_de_video: int = 0,
 ) -> tuple[Proyecto, str]:
     """Arma el pedido de prompts y congela la división.
+
+    Args:
+        cantidad_de_video: Ver :func:`kota.core.pedido.texto_del_pedido`.
+            ``0`` (el default) es el pedido de siempre, todo imagen.
 
     Returns:
         El proyecto con ``pedido_generado_en`` seteado (UTC) y el texto del
@@ -178,7 +186,14 @@ def generar_pedido(
             codigo="sin_escenas",
         )
 
-    texto = texto_del_pedido(proyecto.escenas, estilo=estilo, formato=formato)
+    texto = texto_del_pedido(
+        proyecto.escenas,
+        estilo=estilo,
+        formato=formato,
+        nombre=proyecto.nombre,
+        cantidad_de_video=cantidad_de_video,
+        segundos_por_video=proyecto.segundos_por_imagen,
+    )
     actualizado = _con_cambios(proyecto, pedido_generado_en=datetime.now(UTC))
     logger.info(
         "Pedido de prompts generado para %s escena(s) del proyecto %s.",
