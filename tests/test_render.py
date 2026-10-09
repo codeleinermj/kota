@@ -37,6 +37,38 @@ def _imagen_de_prueba(ruta: Path, color: tuple[int, int, int] = (200, 30, 30)) -
     return ruta
 
 
+def _video_de_prueba(
+    ruta: Path, color: str = "red", duracion: float = 1.0, fps: int = 10
+) -> Path:
+    """Un MP4 real y corto (fuente `lavfi color=`), para los tests del change
+    `mezclar-video-e-imagenes`. Sin audio a propósito: no hace falta para
+    probar que `renderizar_toma` lo descarta con `-an`."""
+    ejecutar_ffmpeg(
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={color}:s=64x64:d={duracion:.6f}:r={fps}",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(ruta),
+        ]
+    )
+    return ruta
+
+
+def _tiene_pista_de_audio(ruta: Path) -> bool:
+    """``True`` si `ruta` tiene al menos una pista de audio, leyendo el stderr de FFmpeg."""
+    resultado = subprocess.run(
+        [str(encontrar_ffmpeg()), "-i", str(ruta), "-f", "null", "-"],
+        capture_output=True,
+        timeout=30,
+    )
+    return "Audio:" in resultado.stderr.decode("utf-8", errors="replace")
+
+
 def _wav_de_silencio(ruta: Path, duracion: float, tasa: int = 8000) -> Path:
     """WAV mono de 16 bits, silencioso, de `duracion` segundos (como `ProveedorDeVozFalso`)."""
     marcos = max(1, round(duracion * tasa))
@@ -239,6 +271,62 @@ def test_renderizar_toma_con_imagen_dura_los_cuadros_pedidos_a_30_fps(tmp_path: 
     render.renderizar_toma(toma, 64, 64, 30, None, destino)
 
     assert _duracion_de(destino) == pytest.approx(2.0, abs=0.05)
+
+
+# --- Clips de video en vez de imagen fija (change `mezclar-video-e-imagenes`) --
+
+
+def test_renderizar_toma_con_video_mas_corto_congela_el_ultimo_cuadro(tmp_path: Path) -> None:
+    """El video mide 1s pero la toma necesita 2s: se sostiene el último cuadro
+    (decisión con el usuario), no se estira el video ni se corta la toma."""
+    toma = PlanDeToma(
+        numero_de_escena=1,
+        imagen=_video_de_prueba(tmp_path / "001.mp4", "blue", duracion=1.0, fps=10),
+        cuadro_inicial=0,
+        cuadros=20,  # 2s a 10 fps
+        inicio=0.0,
+        fin=2.0,
+    )
+    destino = tmp_path / "toma.mp4"
+
+    render.renderizar_toma(toma, 64, 64, 10, None, destino)
+
+    assert _duracion_de(destino) == pytest.approx(2.0, abs=0.1)
+
+
+def test_renderizar_toma_con_video_mas_largo_lo_recorta(tmp_path: Path) -> None:
+    """El video mide 4s pero la toma necesita 2s: se corta a los 2s del plan."""
+    toma = PlanDeToma(
+        numero_de_escena=1,
+        imagen=_video_de_prueba(tmp_path / "001.mp4", "blue", duracion=4.0, fps=10),
+        cuadro_inicial=0,
+        cuadros=20,  # 2s a 10 fps
+        inicio=0.0,
+        fin=2.0,
+    )
+    destino = tmp_path / "toma.mp4"
+
+    render.renderizar_toma(toma, 64, 64, 10, None, destino)
+
+    assert _duracion_de(destino) == pytest.approx(2.0, abs=0.1)
+
+
+def test_renderizar_toma_con_video_descarta_el_audio_del_clip(tmp_path: Path) -> None:
+    """La narración de Kota es la única pista de audio del video final: el
+    audio que traiga el clip de origen (si trae) se descarta siempre."""
+    toma = PlanDeToma(
+        numero_de_escena=1,
+        imagen=_video_de_prueba(tmp_path / "001.mp4", "green", duracion=1.0, fps=10),
+        cuadro_inicial=0,
+        cuadros=10,
+        inicio=0.0,
+        fin=1.0,
+    )
+    destino = tmp_path / "toma.mp4"
+
+    render.renderizar_toma(toma, 64, 64, 10, None, destino)
+
+    assert not _tiene_pista_de_audio(destino)
 
 
 # --- Integración de punta a punta ----------------------------------------------
@@ -570,6 +658,82 @@ def test_render_cancelado_es_el_mismo_codigo_en_ffmpeg_y_en_render() -> None:
     """
     assert render.RENDER_CANCELADO is ffmpeg.RENDER_CANCELADO
     assert render.RENDER_CANCELADO == "render_cancelado"
+
+
+# --- Zoom alternado y continuo entre tomas (change `zoom-alternado-y-continuo`) --
+
+
+def _toma_con_imagen(numero: int, cuadros: int, imagen: Path | None) -> PlanDeToma:
+    return PlanDeToma(
+        numero_de_escena=numero,
+        imagen=imagen,
+        cuadro_inicial=0,
+        cuadros=cuadros,
+        inicio=0.0,
+        fin=cuadros / 30,
+    )
+
+
+def test_zooms_de_entrada_alterna_direccion_y_encadena_el_nivel(tmp_path: Path) -> None:
+    """Pedido real del usuario: no siempre para adelante, y sin salto en el corte."""
+    imagen = _imagen_de_prueba(tmp_path / "001.png")
+    tomas = [_toma_con_imagen(n, cuadros=100, imagen=imagen) for n in (1, 2, 3)]
+
+    zooms = render._zooms_de_entrada_por_toma(tomas, render.ZOOM_INCREMENTO_POR_CUADRO, 1.15)
+
+    # Escena 1: arranca en 1.0 acercando.
+    assert zooms[0] == (1.0, 1)
+    zoom_final_1 = min(1.0 + render.ZOOM_INCREMENTO_POR_CUADRO * 100, 1.15)
+    # Escena 2: arranca EXACTAMENTE donde terminó la 1 (sin salto), alejando.
+    assert zooms[1][0] == pytest.approx(zoom_final_1)
+    assert zooms[1][1] == -1
+    zoom_final_2 = max(zoom_final_1 - render.ZOOM_INCREMENTO_POR_CUADRO * 100, 1.0)
+    # Escena 3: arranca donde terminó la 2, acercando otra vez.
+    assert zooms[2][0] == pytest.approx(zoom_final_2)
+    assert zooms[2][1] == 1
+
+
+def test_zooms_de_entrada_no_avanza_la_cadena_en_tomas_sin_imagen_ni_con_video(
+    tmp_path: Path,
+) -> None:
+    """Una toma sin imagen (fondo liso) o con video no usa este filtro: no debe
+    "gastar" un paso de la alternancia ni cortar la continuidad de la cadena."""
+    imagen = _imagen_de_prueba(tmp_path / "001.png")
+    video = _video_de_prueba(tmp_path / "002.mp4")
+    tomas = [
+        _toma_con_imagen(1, cuadros=100, imagen=imagen),
+        _toma_con_imagen(2, cuadros=50, imagen=None),  # fondo liso
+        _toma_con_imagen(3, cuadros=50, imagen=video),  # video
+        _toma_con_imagen(4, cuadros=100, imagen=imagen),
+    ]
+
+    zooms = render._zooms_de_entrada_por_toma(tomas, render.ZOOM_INCREMENTO_POR_CUADRO, 1.15)
+
+    zoom_final_1 = min(1.0 + render.ZOOM_INCREMENTO_POR_CUADRO * 100, 1.15)
+    # Las tomas 2 y 3 heredan el estado tal cual, sin avanzarlo ni alternar.
+    assert zooms[1] == (zoom_final_1, -1)
+    assert zooms[2] == (zoom_final_1, -1)
+    # La toma 4 sigue la cadena desde la 1 (la 2 y 3 fueron transparentes),
+    # alejando —la alternancia avanzó una sola vez, no tres.
+    assert zooms[3][0] == pytest.approx(zoom_final_1)
+    assert zooms[3][1] == -1
+
+
+def test_filtro_zoom_suave_con_direccion_negativa_aleja_en_vez_de_acercar() -> None:
+    filtro_acercando = render._filtro_zoom_suave(64, 64, 30, zoom_de_entrada=1.1, direccion=1)
+    filtro_alejando = render._filtro_zoom_suave(64, 64, 30, zoom_de_entrada=1.1, direccion=-1)
+
+    assert "min(1.1+" in filtro_acercando
+    assert "max(1.1-" in filtro_alejando
+    assert filtro_acercando != filtro_alejando
+
+
+def test_renderizar_toma_zoom_suave_default_arranca_en_1_acercando() -> None:
+    """El default de `renderizar_toma` (sin pasar los parámetros nuevos)
+    reproduce el filtro de siempre: arrancar en 1.0, acercando."""
+    assert render._filtro_zoom_suave(64, 64, 30) == render._filtro_zoom_suave(
+        64, 64, 30, zoom_de_entrada=1.0, direccion=1
+    )
 
 
 # --- Movimiento doodle (change `doodle-movimiento`) ----------------------------

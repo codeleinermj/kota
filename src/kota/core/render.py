@@ -128,6 +128,7 @@ from pathlib import Path
 
 from kota.core.errores import ErrorDeSistema, ErrorDeUsuario
 from kota.core.ffmpeg import RENDER_CANCELADO, ejecutar_ffmpeg
+from kota.core.imagenes import es_video
 from kota.core.plan_de_render import PlanDeRender, PlanDeSubtitulo, PlanDeToma
 from kota.core.registro import obtener_logger
 from kota.core.sonidos import obtener_pop_cacheado
@@ -458,6 +459,8 @@ def _filtro_zoom_suave(
     alto: int,
     fps: int,
     *,
+    zoom_de_entrada: float = 1.0,
+    direccion: int = 1,
     incremento: float = ZOOM_INCREMENTO_POR_CUADRO,
     maximo: float = ZOOM_MAXIMO,
 ) -> str:
@@ -466,18 +469,69 @@ def _filtro_zoom_suave(
     ``incremento``/``maximo`` son parámetros (y no las constantes de módulo a
     secas) desde ``doodle-movimiento``, para que un preset con
     ``modo="zoom_suave"`` pueda pedir un ritmo de zoom distinto sin cambiar de
-    modo; los defaults son las constantes de siempre, así que un llamador que
-    no los pasa obtiene el filtergraph exacto de antes de este change (mismo
-    ``z='min(zoom+incremento,maximo)'`` recursivo, cuadro a cuadro).
+    modo.
+
+    ``zoom_de_entrada``/``direccion`` (change ``zoom-alternado-y-continuo``,
+    pedido real del usuario: "siempre se hace zoom hacia adelante" y "en la
+    transición de escenas hay un zoom de golpe"): la expresión de zoom pasó
+    de **recursiva** (``z='min(zoom+incremento,maximo)'``, que siempre
+    arranca en 1.0 porque no tiene forma de heredar un valor de la toma
+    anterior) a **absoluta**, en función de ``on`` (el número de cuadro
+    dentro de esta toma) — la misma técnica que ya usa
+    :func:`_construir_expresion_de_zoom` para :data:`MODO_POP_Y_ZOOM`. Con
+    ``direccion=1`` acerca desde ``zoom_de_entrada`` hasta ``maximo``; con
+    ``direccion=-1`` aleja desde ``zoom_de_entrada`` hasta ``1.0``. Quien
+    decide ``zoom_de_entrada`` de cada toma es
+    :func:`_zooms_de_entrada_por_toma`, encadenando el zoom de salida de una
+    toma como entrada de la siguiente y alternando la dirección — así una
+    escena se acerca y la siguiente se aleja (o viceversa), sin el salto de
+    zoom que había al reiniciar siempre en 1.0. Los defaults reproducen el
+    comportamiento de antes (arrancar en 1.0, acercando).
     """
     ancho_2x, alto_2x = ancho * SUPERSAMPLE, alto * SUPERSAMPLE
+    if direccion >= 0:
+        zoom_expr = f"min({zoom_de_entrada}+{incremento}*on,{maximo})"
+    else:
+        zoom_expr = f"max({zoom_de_entrada}-{incremento}*on,1.0)"
     return (
         f"scale={ancho_2x}:{alto_2x}:force_original_aspect_ratio=increase,"
         f"crop={ancho_2x}:{alto_2x},"
-        f"zoompan=z='min(zoom+{incremento},{maximo})':"
+        f"zoompan=z='{zoom_expr}':"
         "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
         f"d=1:s={ancho}x{alto}:fps={fps}"
     )
+
+
+def _zooms_de_entrada_por_toma(
+    tomas: Sequence[PlanDeToma], incremento: float, maximo: float
+) -> list[tuple[float, int]]:
+    """Por toma, con qué zoom arranca y en qué dirección el modo "zoom suave".
+
+    Alterna la dirección (acercando, alejando, acercando, ...) y encadena el
+    zoom de salida de una toma como el zoom de entrada de la siguiente —nunca
+    un reset a 1.0—, así el corte entre dos tomas no tiene ningún salto de
+    zoom: el nivel es continuo, solo cambia de dirección (ver el docstring de
+    :func:`_filtro_zoom_suave`).
+
+    Las tomas sin imagen o con un clip de video (ninguna de las dos usa este
+    filtro, ver :func:`renderizar_toma`) no consumen ni interrumpen la
+    cadena: se les asigna el estado actual sin avanzarlo, para que la
+    siguiente toma que sí haga zoom continúe exactamente donde la última lo
+    dejó.
+    """
+    resultado: list[tuple[float, int]] = []
+    zoom_actual = 1.0
+    direccion_actual = 1
+    for toma in tomas:
+        resultado.append((zoom_actual, direccion_actual))
+        if toma.imagen is None or es_video(toma.imagen.name):
+            continue
+        if direccion_actual >= 0:
+            zoom_actual = min(zoom_actual + incremento * toma.cuadros, maximo)
+        else:
+            zoom_actual = max(zoom_actual - incremento * toma.cuadros, 1.0)
+        direccion_actual *= -1
+    return resultado
 
 
 def _construir_expresion_de_zoom(ajustes: AjustesDeMovimiento) -> str:
@@ -567,6 +621,64 @@ def _filtro_pop_y_zoom(
     )
 
 
+def _filtro_video_sin_zoom(ancho: int, alto: int, fps: int, duracion: float) -> str:
+    """Filtergraph de un clip de video (change ``mezclar-video-e-imagenes``): sin zoom/paneo.
+
+    Mismo encuadre que las imágenes (``scale`` a cubrir + ``crop`` centrado a
+    ``ancho``x``alto``) pero sin ``zoompan``: el clip ya trae su propio
+    movimiento filmado, sumarle una animación de cámara encima se decidió que
+    se vería como "doble movimiento" (decisión con el usuario). Sin
+    supersampling tampoco: existe en el camino de imagen específicamente para
+    suavizar el ``zoompan`` (ver el docstring del módulo), y acá no hay
+    ``zoompan`` que suavizar.
+
+    ``tpad=stop_mode=clone:stop_duration=<duracion>`` clona el último cuadro
+    decodificado y lo sostiene por ``duracion`` segundos más, sin importar
+    cuánto dure el clip de origen — de sobra para cubrir el caso "el video es
+    más corto que lo que necesita la escena" (decisión con el usuario:
+    congelar el último cuadro, no estirar el video). ``trim=duration=`` corta
+    lo que sobre, cubriendo el caso contrario ("el video es más largo"). Que
+    el resultado no sea exacto al cuadro no importa: el llamador (
+    :func:`renderizar_toma`) igual corta con ``-frames:v`` al final —el mismo
+    mecanismo que ya usa el camino de imagen (ver el docstring del módulo,
+    "``-framerate`` en la imagen de entrada")—, así que acá alcanza con
+    producir *al menos* los cuadros que hagan falta.
+    """
+    return (
+        f"scale={ancho}:{alto}:force_original_aspect_ratio=increase,"
+        f"crop={ancho}:{alto},"
+        f"fps={fps},"
+        f"tpad=stop_mode=clone:stop_duration={duracion:.6f},"
+        f"trim=duration={duracion:.6f},"
+        "setpts=PTS-STARTPTS"
+    )
+
+
+def _argumentos_de_salida_comunes(
+    cuadros: int, fps: int, hilos_de_encoder: int | None
+) -> list[str]:
+    """La cola de argumentos de FFmpeg que comparten todas las tomas: cuántos
+    cuadros exactos, el códec y la calidad."""
+    argumentos = [
+        "-frames:v",
+        str(cuadros),
+        "-r",
+        str(fps),
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        PRESET_LIBX264,
+        "-crf",
+        str(CRF_LIBX264),
+        "-pix_fmt",
+        "yuv420p",
+    ]
+    if hilos_de_encoder is not None:
+        argumentos += ["-threads", str(hilos_de_encoder)]
+    return argumentos
+
+
 def renderizar_toma(
     plan_toma: PlanDeToma,
     ancho: int,
@@ -581,6 +693,8 @@ def renderizar_toma(
     ajustes_de_textura: AjustesDeTextura | None = None,
     semilla: int = 0,
     cancelar: threading.Event | None = None,
+    zoom_de_entrada: float = 1.0,
+    direccion_de_zoom: int = 1,
 ) -> None:
     """Renderiza una toma: imagen (o fondo liso) + movimiento + textura + subtítulos quemados.
 
@@ -632,6 +746,13 @@ def renderizar_toma(
             proceso de FFmpeg de *esta* toma está corriendo, lo mata. ``None``
             (el default) es "sin cancelación", igual que antes de este
             change.
+        zoom_de_entrada, direccion_de_zoom: Solo con :data:`MODO_ZOOM_SUAVE`
+            (change ``zoom-alternado-y-continuo``) — ver
+            :func:`_filtro_zoom_suave` y :func:`_zooms_de_entrada_por_toma`,
+            que es quien las calcula para cada toma de un
+            :class:`~kota.core.plan_de_render.PlanDeRender`. Los defaults
+            (``1.0``, ``1``) reproducen el "siempre arranca en 1.0 acercando"
+            de antes de este change.
 
     Levanta:
         ErrorDeSistema: lo que levante :func:`~kota.core.ffmpeg.ejecutar_ffmpeg`.
@@ -641,7 +762,19 @@ def renderizar_toma(
     duracion = plan_toma.cuadros / fps
     ajustes = ajustes_de_movimiento or AjustesDeMovimiento()
 
-    if plan_toma.imagen is not None:
+    if plan_toma.imagen is not None and es_video(plan_toma.imagen.name):
+        # Change `mezclar-video-e-imagenes`: un clip de video ya tiene su
+        # propio movimiento filmado, así que no se le suma zoom/paneo (D en
+        # la decisión con el usuario) — se lee tal cual, sin `-loop` (no es
+        # una imagen fija) y sin su audio (`-an` ya está en la cola común de
+        # argumentos, más abajo: la narración de Kota es la única pista). El
+        # `-t` de entrada acota cuánto lee FFmpeg del archivo (protege contra
+        # un video mucho más largo de lo que hace falta, subido por error) —
+        # con margen sobre `duracion`, nunca tan justo como para dejar a
+        # `tpad` sin material si el clip mide justo lo esperado.
+        entrada = ["-i", str(plan_toma.imagen), "-t", f"{duracion + 2.0:.6f}"]
+        filtros = [_filtro_video_sin_zoom(ancho, alto, fps, duracion)]
+    elif plan_toma.imagen is not None:
         entrada = [
             "-loop",
             "1",
@@ -667,6 +800,8 @@ def renderizar_toma(
                 ancho,
                 alto,
                 fps,
+                zoom_de_entrada=zoom_de_entrada,
+                direccion=direccion_de_zoom,
                 incremento=ajustes.zoom_incremento_por_cuadro,
                 maximo=ajustes.zoom_maximo,
             )
@@ -703,23 +838,7 @@ def renderizar_toma(
     argumentos = [*entrada]
     if filtros:
         argumentos += ["-vf", ",".join(filtros)]
-    argumentos += [
-        "-frames:v",
-        str(plan_toma.cuadros),
-        "-r",
-        str(fps),
-        "-an",
-        "-c:v",
-        "libx264",
-        "-preset",
-        PRESET_LIBX264,
-        "-crf",
-        str(CRF_LIBX264),
-        "-pix_fmt",
-        "yuv420p",
-    ]
-    if hilos_de_encoder is not None:
-        argumentos += ["-threads", str(hilos_de_encoder)]
+    argumentos += _argumentos_de_salida_comunes(plan_toma.cuadros, fps, hilos_de_encoder)
     argumentos.append(str(destino))
     ejecutar_ffmpeg(argumentos, timeout=TIMEOUT_POR_TOMA, cancelar=cancelar)
 
@@ -1126,6 +1245,23 @@ def renderizar(
             carpeta_de_trabajo / f"toma_{indice:04d}.mp4" for indice in range(len(plan.tomas))
         ]
 
+        # Change `zoom-alternado-y-continuo`: se calcula UNA VEZ, antes del
+        # posible paralelismo de más abajo, para que cada toma sepa con qué
+        # zoom arrancar sin depender de que la toma anterior ya haya
+        # terminado de renderizarse (es aritmética pura sobre `plan.tomas`,
+        # no necesita que el video de la toma anterior exista todavía). Sin
+        # efecto fuera de `MODO_ZOOM_SUAVE` (`pop_y_zoom` no las usa).
+        ajustes_efectivos = ajustes_de_movimiento or AjustesDeMovimiento()
+        zooms_de_entrada = (
+            _zooms_de_entrada_por_toma(
+                plan.tomas,
+                ajustes_efectivos.zoom_incremento_por_cuadro,
+                ajustes_efectivos.zoom_maximo,
+            )
+            if ajustes_efectivos.modo == MODO_ZOOM_SUAVE
+            else [(1.0, 1)] * len(plan.tomas)
+        )
+
         def _renderizar_una(indice_y_toma: tuple[int, PlanDeToma]) -> None:
             indice, toma = indice_y_toma
             if cancelar is not None and cancelar.is_set():
@@ -1145,6 +1281,7 @@ def renderizar(
                 indice,
                 ajustes_de_subtitulos=ajustes_de_subtitulos,
             )
+            zoom_de_entrada, direccion_de_zoom = zooms_de_entrada[indice]
             renderizar_toma(
                 toma,
                 ancho,
@@ -1158,6 +1295,8 @@ def renderizar(
                 ajustes_de_textura=ajustes_de_textura,
                 semilla=plan.semilla,
                 cancelar=cancelar,
+                zoom_de_entrada=zoom_de_entrada,
+                direccion_de_zoom=direccion_de_zoom,
             )
             logger.debug(
                 "Toma %s/%s renderizada (escena %s).",
