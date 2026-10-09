@@ -19,7 +19,7 @@ from PIL import Image
 
 from kota.api.app import crear_app
 from kota.cli import construir_proveedor as _construir_proveedor_real
-from kota.core.render import MODO_POP_Y_ZOOM
+from kota.core.render import MODO_ZOOM_SUAVE
 from kota.estilos.catalogo import ID_DOODLE
 
 GUION_DOS_ESCENAS = (
@@ -166,8 +166,7 @@ def test_crear_con_preset_pasa_ajustes_de_movimiento_al_render(
     assert len(llamadas) == 1
     ajustes = llamadas[0]["ajustes_de_movimiento"]
     assert ajustes is not None
-    assert ajustes.modo == MODO_POP_Y_ZOOM
-    assert ajustes.pop_activado is True
+    assert ajustes.modo == MODO_ZOOM_SUAVE
 
 
 def test_crear_sin_preset_pasa_ajustes_de_movimiento_none(

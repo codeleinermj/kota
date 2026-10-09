@@ -44,22 +44,23 @@ def test_el_catalogo_tiene_exactamente_un_preset_doodle() -> None:
     assert ids == {ID_DOODLE}
 
 
-def test_el_preset_doodle_tiene_pop_y_zoom_con_todo_activado() -> None:
-    """Change `doodle-movimiento`: el preset del catálogo usa el modo nuevo."""
+def test_el_preset_doodle_usa_zoom_suave_no_pop_y_zoom() -> None:
+    """Change `elegir-zoom-suave`: el usuario comparó los dos modos con el
+    mismo video y eligió el zoom suave (pop_y_zoom se sentía con un temblor
+    constante mientras acercaba/alejaba)."""
     preset = obtener_preset(ID_DOODLE)
 
     assert preset.movimiento is not None
-    assert preset.movimiento.modo == MODO_POP_Y_ZOOM
-    assert preset.movimiento.pop_activado is True
-    assert preset.movimiento.cadencia_a_dos is True
-    assert preset.movimiento.sacudida_en_enfasis is True
+    assert preset.movimiento.modo == MODO_ZOOM_SUAVE
+    assert preset.movimiento.pop_activado is False
+    assert preset.movimiento.cadencia_a_dos is False
+    assert preset.movimiento.sacudida_en_enfasis is False
 
 
 def test_el_preset_doodle_tiene_el_sfx_de_pop_apagado() -> None:
     """Change `apagar-pop`: el usuario probó Kota y describió el SFX como un
     "pitido" molesto — se apaga, sin rediseño planificado (ver el docstring
-    de `_SONIDOS_DOODLE` en `catalogo.py`). El pop visual (movimiento) sigue
-    activado, ver `test_el_preset_doodle_tiene_pop_y_zoom_con_todo_activado`."""
+    de `_SONIDOS_DOODLE` en `catalogo.py`)."""
     preset = obtener_preset(ID_DOODLE)
 
     assert preset.sonidos is not None

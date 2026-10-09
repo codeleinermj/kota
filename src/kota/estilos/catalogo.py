@@ -29,25 +29,17 @@ orgánico. Se apaga (``_SONIDOS_DOODLE`` vuelve al default
 ``pop_activado=False``) y **no queda planificado un rediseño**: se retoma
 solo si el usuario lo pide explícitamente más adelante. El mecanismo de
 mezcla de :mod:`kota.core.sonidos`/``render.mezclar_audio`` no se toca —
-sigue andando y probado, simplemente no se usa desde el preset hoy. El pop
-**visual** (``_MOVIMIENTO_DOODLE.pop_activado``, la entrada con rebote) es un
-efecto distinto y no tuvo ninguna queja — sigue activado.
+sigue andando y probado, simplemente no se usa desde el preset hoy.
 
-Movimiento: ``pop_y_zoom`` con todo activado (change ``doodle-movimiento``)
+Movimiento: zoom suave, no ``pop_y_zoom`` (change ``elegir-zoom-suave``)
 --------------------------------------------------------------------------------
-Los tres efectos de ``doodle-movimiento`` (pop con rebote, cadencia a dos,
-sacudida en énfasis) son "el look doodle hecho a mano" que describe
-``PLAN.md``. El preset activa
-:attr:`~kota.estilos.preset.ConfiguracionDeMovimiento.pop_activado`,
-:attr:`~kota.estilos.preset.ConfiguracionDeMovimiento.cadencia_a_dos` y
-:attr:`~kota.estilos.preset.ConfiguracionDeMovimiento.sacudida_en_enfasis` sin
-overridear ``zoom_maximo``/``incremento_por_cuadro`` (quedan en las constantes
-de :mod:`kota.core.render`).
-
-Ojo: esto es un modo **distinto** del "zoom suave que alterna dirección"
-(``zoom-alternado-y-continuo``) que ya se usa sin ningún preset elegido —
-"edición por defecto" y "Doodle" se ven distinto a propósito, para poder
-compararlos con el mismo video y decidir cuál conviene pulir.
+El preset probó primero ``pop_y_zoom`` (pop con rebote + cadencia a dos +
+sacudida en énfasis). Comparado con el zoom suave alternado a ojo, sobre el
+mismo video, el usuario lo describió con un temblor constante mientras
+acercaba y alejaba, y eligió quedarse con el zoom suave — ver
+:data:`_MOVIMIENTO_DOODLE`. ``pop_y_zoom`` sigue existiendo en
+:mod:`kota.core.render` (ningún preset lo usa hoy, pero el modo no se borra:
+podría volver a elegirse para un preset futuro).
 
 Por qué un ``dict`` de módulo y no, por ejemplo, leer de un directorio de
 archivos
@@ -73,7 +65,6 @@ llamar a :func:`kota.core.render.renderizar`) ya existe: ver el docstring de
 from __future__ import annotations
 
 from kota.core.errores import ErrorDeUsuario
-from kota.core.render import MODO_POP_Y_ZOOM
 from kota.estilos.preset import (
     ConfiguracionDeMovimiento,
     ConfiguracionDeSonido,
@@ -84,15 +75,17 @@ from kota.estilos.preset import (
 
 ID_DOODLE = "doodle"
 
-_MOVIMIENTO_DOODLE = ConfiguracionDeMovimiento(
-    modo=MODO_POP_Y_ZOOM,
-    pop_activado=True,
-    cadencia_a_dos=True,
-    sacudida_en_enfasis=True,
-)
-"""Movimiento del preset doodle (ver "Movimiento..." en el docstring del
-módulo): los tres efectos de ``doodle-movimiento`` activados, sin overrides
-de ritmo de zoom."""
+_MOVIMIENTO_DOODLE = ConfiguracionDeMovimiento()
+"""Movimiento del preset doodle (change ``elegir-zoom-suave``): el usuario
+probó los dos modos con el mismo video y eligió el zoom suave que alterna
+dirección entre escenas (:data:`~kota.core.render.MODO_ZOOM_SUAVE`, el
+default del motor) por sobre ``pop_y_zoom`` (pop con rebote + cadencia a dos
++ sacudida en énfasis) — este último se sentía con un temblor constante
+mientras acercaba/alejaba. ``ConfiguracionDeMovimiento()`` sin argumentos
+reproduce exactamente el mismo zoom que ya corre sin preset elegido; se deja
+explícito (en vez de ``movimiento=None``) para que ajustar el ritmo de este
+preset más adelante (``zoom_maximo``/``incremento_por_cuadro``) sea cambiar
+un valor acá, no volver a decidir el modo."""
 
 _SUBTITULOS_DOODLE = ConfiguracionDeSubtitulos(
     fuente_manuscrita=True,
