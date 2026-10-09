@@ -110,3 +110,7 @@ $RECYCLE.BIN/
 *~
 *.sublime-project
 *.sublime-workspace
+
+# Permisos de herramienta de sesiones locales de Claude Code (no algo que un
+# colaborador necesite al clonar).
+.claude/
